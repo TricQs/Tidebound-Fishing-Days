@@ -2485,7 +2485,9 @@ kbd {
 
 /* Polished Hints, Power Bar & Reeling Minigame */
 .tb-hint {
+  top: auto;
   bottom: calc(max(14px, env(safe-area-inset-bottom)) + 64px);
+  height: fit-content;
   padding: 6px 14px;
   font-size: 13px;
   color: #fff4d8;
@@ -2495,6 +2497,13 @@ kbd {
   border: 1.5px solid rgba(235, 192, 120, 0.4);
   border-radius: 999px;
   box-shadow: 0 4px 12px rgba(3, 12, 22, 0.4);
+}
+
+.tb-hint.tb-hint-waiting,
+.tb-hint.tb-hint-bite,
+.tb-hint.tb-hint-casting {
+  top: 22%;
+  bottom: auto;
 }
 
 .tb-hint-alert {
@@ -2706,12 +2715,20 @@ kbd {
     margin: 0 auto;
   }
   .tb-hint {
+    top: auto;
     bottom: calc(max(14px, env(safe-area-inset-bottom)) + 64px);
+    height: fit-content;
     font-size: 11px;
     padding: 5px 11px;
     max-width: 92vw;
     white-space: normal;
     line-height: 1.3;
+  }
+  .tb-hint.tb-hint-waiting,
+  .tb-hint.tb-hint-bite,
+  .tb-hint.tb-hint-casting {
+    top: calc(max(8px, env(safe-area-inset-top)) + 114px);
+    bottom: auto;
   }
   .tb-power-wrap,
   .tb-reel {
