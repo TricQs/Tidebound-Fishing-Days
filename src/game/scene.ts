@@ -199,6 +199,39 @@ export interface SubFish {
   curious?: boolean;
 }
 
+export interface LilyFrog {
+  lilyIdx: number;
+  life: number;
+  maxLife: number;
+  /** 0 = sitting calmly on pad, >0..1 = hopping off into the water. */
+  hopOut: number;
+  facing: 1 | -1;
+  seed: number;
+}
+
+export interface BankFrog {
+  /** -1 = bottom-left foreground grass, 1 = bottom-right foreground grass. */
+  side: -1 | 1;
+  /** 0..1 position inside the foreground reed cluster. */
+  xFrac: number;
+  life: number;
+  maxLife: number;
+  /** 0..1 hop-in arrival progress. */
+  enter: number;
+  /** 0..1 hop-out departure progress. */
+  exit: number;
+  seed: number;
+}
+
+export interface Swan {
+  x: number;
+  y: number;
+  dir: 1 | -1;
+  speed: number;
+  hasCygnet: boolean;
+  seed: number;
+}
+
 export interface SceneState {
   t: number;
   /** Independent day/night clock in seconds (0..CYCLE) so cycle speed does not warp visual animations. */
@@ -229,6 +262,9 @@ export interface SceneState {
   perfectFlash?: number;
   fishColor?: string;
   subFish?: SubFish[];
+  lilyFrogs?: LilyFrog[];
+  bankFrog?: BankFrog | null;
+  swans?: Swan[];
   fishJump?: number;
   fishX?: number;
   surfaceSplash?: number;
@@ -300,6 +336,14 @@ function disc(ctx: CanvasRenderingContext2D, c: string, cx: number, cy: number, 
   }
 }
 
+function rainFogColor(night: number, isStorm: boolean): RGB {
+  return mix(
+    mix([162, 182, 194], [116, 134, 150], isStorm ? 0.65 : 0),
+    mix([28, 42, 62], [17, 27, 42], isStorm ? 0.68 : 0),
+    night,
+  );
+}
+
 export function drawScene(
   ctx: CanvasRenderingContext2D,
   st: SceneState,
@@ -312,10 +356,20 @@ export function drawScene(
   // Rain is a 0..1 intensity that ramps in (drizzle -> shower) and out
   const rainAmt = clamp01(st.rain ?? (weather === "rain" || weather === "storm" ? 1 : 0));
   const isRaining = rainAmt > 0.3;
+  const isStormWeather = weather === "storm";
   const isBiolume = weather === "biolume";
 
-  const top = pick(SKY_TOP, d),
-    bot = pick(SKY_BOT, d);
+  // Terrain ridges are anchored in world space so mountains never drift with boat movement.
+  const ridgeAt = mountainLineY;
+  const night = nightFactor(d.phase);
+
+  // Depth-based atmospheric rain fog reduces render distance progressively from far mountains to near shore
+  const fogDensity = clamp01(rainAmt * (isStormWeather ? 1.12 : 0.96));
+  const fogCol = rainFogColor(night, isStormWeather);
+  const fogSkyTop = mix(fogCol, [58, 72, 92], 0.36 * (1 - night));
+
+  const top = mix(pick(SKY_TOP, d), fogSkyTop, fogDensity * 0.68);
+  const bot = mix(pick(SKY_BOT, d), fogCol, fogDensity * 0.84);
 
   // 1. Sky gradient bands
   const bands = 52;
@@ -323,10 +377,6 @@ export function drawScene(
     ctx.fillStyle = css(mix(top, bot, b / (bands - 1)));
     ctx.fillRect(0, Math.floor((b * HORIZON) / bands), W, Math.ceil(HORIZON / bands) + 1);
   }
-
-  // Terrain ridges are anchored in world space so mountains never drift with boat movement.
-  const ridgeAt = mountainLineY;
-  const night = nightFactor(d.phase);
 
   // Smooth directional sunrise & sunset atmospheric glow behind the mountains so
   // pre-dawn -> sunrise and sunset -> blue hour evolve continuously without static pauses.
@@ -516,6 +566,16 @@ export function drawScene(
     }
   }
 
+  // Far-distance rain fog veil: distant snow mountains recede softly into misty rain clouds
+  if (fogDensity > 0.01) {
+    const farFogGrad = ctx.createLinearGradient(0, 32, 0, HORIZON);
+    farFogGrad.addColorStop(0, rgba(fogCol, 0.74 * fogDensity));
+    farFogGrad.addColorStop(0.55, rgba(fogCol, 0.86 * fogDensity));
+    farFogGrad.addColorStop(1, rgba(fogCol, 0.94 * fogDensity));
+    ctx.fillStyle = farFogGrad;
+    ctx.fillRect(0, 32, W, HORIZON - 32);
+  }
+
   // 6. Near Mountains (static) & Distant Waterfall
   const nearBase = pick(MTN_NEAR, d);
   const nearShadeCol = mix(nearBase, [6, 10, 20], 0.36);
@@ -586,6 +646,16 @@ export function drawScene(
     6,
     1,
   );
+
+  // Mid-far rain fog veil over near hills & waterfall (gradual depth attenuation)
+  if (fogDensity > 0.01) {
+    const midFogGrad = ctx.createLinearGradient(0, 62, 0, HORIZON);
+    midFogGrad.addColorStop(0, rgba(fogCol, 0.34 * fogDensity));
+    midFogGrad.addColorStop(0.6, rgba(fogCol, 0.54 * fogDensity));
+    midFogGrad.addColorStop(1, rgba(fogCol, 0.66 * fogDensity));
+    ctx.fillStyle = midFogGrad;
+    ctx.fillRect(0, 62, W, HORIZON - 62);
+  }
 
   // Distant spruce bands, separated by lake mist (anchored in world space).
   for (let layer = 0; layer < 2; layer++) {
@@ -661,6 +731,19 @@ export function drawScene(
   ctx.fillStyle = pine;
   ctx.fillRect(0, HORIZON - 2, W, 2);
 
+  // Mid-distance shoreline mist veil during rain (so far treeline sits in fog while warm cabin glows softly through)
+  if (fogDensity > 0.01) {
+    const shoreFog = ctx.createLinearGradient(0, HORIZON - 28, 0, HORIZON);
+    shoreFog.addColorStop(0, rgba(fogCol, 0.12 * fogDensity));
+    shoreFog.addColorStop(0.65, rgba(fogCol, 0.32 * fogDensity));
+    shoreFog.addColorStop(1, rgba(fogCol, 0.44 * fogDensity));
+    ctx.fillStyle = shoreFog;
+    ctx.fillRect(0, HORIZON - 28, W, 28);
+    if (cabinGlow > 0.05) {
+      px(ctx, `rgba(255,205,110,${0.48 * cabinGlow})`, CABIN_X + 1, HORIZON - 4, 2, 1);
+    }
+  }
+
   // Chimney smoke: puffs rise, swell, curl and drift with the breeze before fading out
   const smokeCol = mix([222, 226, 230], [86, 96, 112], night * 0.8);
   const chimX = CABIN_X + 7,
@@ -695,6 +778,15 @@ export function drawScene(
           px(ctx, glint, x + (side > 0 ? -hw : Math.floor(hw * 0.45)), y, Math.ceil(hw * 0.56));
       }
     }
+  }
+
+  // Light rain-mist softening on closer cove headlands (preserves foreground-vs-background depth!)
+  if (fogDensity > 0.01) {
+    const headFog = ctx.createLinearGradient(0, HORIZON - 56, 0, HORIZON);
+    headFog.addColorStop(0, rgba(fogCol, 0.06 * fogDensity));
+    headFog.addColorStop(1, rgba(fogCol, 0.2 * fogDensity));
+    ctx.fillStyle = headFog;
+    ctx.fillRect(0, HORIZON - 56, W, 56);
   }
 
   // 8. Clouds with smooth continuous day -> twilight blush -> night shading
@@ -916,8 +1008,20 @@ export function drawScene(
   }
 
   const waterPower = celestialVis * (moon ? 0.48 : 1);
-  const volumetricPower = clamp01((97 - my) / 22) * (1 - rainAmt * 0.72) * (moon ? 0.42 : 1);
+  // Strictly gate volumetric rays by celestialVis so sun/moon light NEVER shines through solid terrain
+  const volumetricPower = celestialVis * (1 - rainAmt * 0.72) * (moon ? 0.42 : 1);
   shader?.draw(ctx, actor.canvas, t, mx, my, waterPower, volumetricPower, night, rainAmt);
+
+  // Depth-perspective fog bank hugging the far lake surface during rain (fades cleanly to clear foreground)
+  if (fogDensity > 0.01) {
+    const lakeFog = ctx.createLinearGradient(0, HORIZON - 6, 0, HORIZON + 46);
+    lakeFog.addColorStop(0, rgba(fogCol, 0.44 * fogDensity));
+    lakeFog.addColorStop(0.28, rgba(fogCol, 0.34 * fogDensity));
+    lakeFog.addColorStop(0.68, rgba(fogCol, 0.14 * fogDensity));
+    lakeFog.addColorStop(1, rgba(fogCol, 0));
+    ctx.fillStyle = lakeFog;
+    ctx.fillRect(0, HORIZON - 6, W, 52);
+  }
 
   // Small stars can fall between distorted texture samples. Keep a faint broken glint.
   if (night > 0.1) {
@@ -950,6 +1054,63 @@ export function drawScene(
       // Tail fin wagging
       const tailX = dir > 0 ? sf.x - w / 2 - 2 : sf.x + w / 2;
       px(ctx, shadowCol, tailX, sf.y + wag, 2, 2);
+    }
+  }
+
+  // 11b. Ambient Graceful Swans (Angsa) gliding randomly across the calm lake
+  if (st.swans && st.swans.length > 0) {
+    const swanFog = fogDensity * 0.25;
+    const swanBody = css(mix(mix([244, 248, 250], [148, 170, 196], night), fogCol, swanFog));
+    const swanHi = css(mix(mix([255, 255, 255], [186, 206, 228], night), fogCol, swanFog));
+    const swanShade = css(mix(mix([198, 214, 224], [96, 118, 144], night), fogCol, swanFog));
+    const swanBeak = css(mix(mix([238, 138, 52], [142, 86, 44], night), fogCol, swanFog));
+    const cygnetBody = css(mix(mix([208, 218, 222], [116, 134, 156], night), fogCol, swanFog));
+    const swanRefl = rgba(mix([228, 240, 248], [130, 155, 185], night), 0.24 * (1 - swanFog));
+    const wakeCol = rgba(mix([225, 246, 252], [145, 178, 208], night), 0.36);
+
+    for (const sw of st.swans) {
+      const dDir = sw.dir;
+      const sxp = Math.round(sw.x);
+      const bob = Math.sin(t * 2.3 + sw.seed) * 0.45;
+      const syp = Math.round(sw.y + bob);
+      const dip = Math.sin(t * 1.1 + sw.seed * 2) > 0.82 ? 1 : 0;
+
+      // Trailing gentle V-wake water ripples behind the swan
+      for (let w = 0; w < 3; w++) {
+        const wx = sxp - dDir * (5 + w * 4);
+        const wa = (0.34 - w * 0.09) * (0.7 + 0.3 * Math.sin(t * 4 + w + sw.seed));
+        px(ctx, rgba([225, 246, 252], wa), wx, syp + 1 + (w === 2 ? 1 : 0), 3, 1);
+      }
+
+      // Soft shimmering water reflection beneath the swan
+      px(ctx, swanRefl, sxp - 3 + Math.sin(t * 3 + sw.seed), syp + 2, 7, 1);
+      px(ctx, swanRefl, sxp - 2 + Math.sin(t * 3.5 + sw.seed + 1), syp + 3, 5, 1);
+
+      // Buoyant rounded body + slightly raised feathery wing + upturned tail
+      px(ctx, swanShade, sxp - 3, syp, 7, 1);
+      px(ctx, swanBody, sxp - 3, syp - 2, 6, 2);
+      px(ctx, swanHi, sxp - 2, syp - 3, 4, 1);
+      // Upturned tail tip on the trailing side
+      px(ctx, swanBody, dDir > 0 ? sxp - 4 : sxp + 3, syp - 2, 1, 1);
+
+      // Graceful S-curved neck + head + orange beak on the leading side
+      const neckX = dDir > 0 ? sxp + 2 : sxp - 2;
+      px(ctx, swanBody, neckX, syp - 4, 1, 3);
+      px(ctx, swanHi, neckX + dDir, syp - 6 + dip, 1, 3);
+      const headX = dDir > 0 ? neckX + 1 : neckX - 2;
+      px(ctx, swanHi, headX, syp - 6 + dip, 2, 2);
+      px(ctx, "#18222e", dDir > 0 ? headX + 1 : headX, syp - 6 + dip, 1, 1);
+      px(ctx, swanBeak, dDir > 0 ? headX + 2 : headX - 1, syp - 5 + dip, 1, 1);
+
+      // Optional adorable baby cygnet paddling peacefully behind its parent
+      if (sw.hasCygnet) {
+        const cxp = Math.round(sw.x - dDir * 12);
+        const cyp = Math.round(sw.y + 1 + Math.sin(t * 2.8 + sw.seed + 1.5) * 0.4);
+        px(ctx, wakeCol, cxp - dDir * 3, cyp + 1, 2, 1);
+        px(ctx, cygnetBody, cxp - 2, cyp - 1, 4, 2);
+        px(ctx, cygnetBody, dDir > 0 ? cxp + 1 : cxp - 2, cyp - 3, 2, 2);
+        px(ctx, swanBeak, dDir > 0 ? cxp + 3 : cxp - 3, cyp - 2, 1, 1);
+      }
     }
   }
 
@@ -986,6 +1147,57 @@ export function drawScene(
       px(ctx, "#fce4ec", lp.x + 2, lp.y - 2 + bob, 1, 1);
     }
   });
+
+  // Ambient Random Frogs (Kodok) perched on floating lily pads, blinking & hopping into the water
+  if (st.lilyFrogs && st.lilyFrogs.length > 0) {
+    const frogDark = css(mix([46, 110, 54], [18, 46, 32], night));
+    const frogMid = css(mix([78, 158, 72], [28, 68, 46], night));
+    const frogLight = css(mix([142, 206, 108], [52, 98, 66], night));
+    const frogThroat = css(mix([216, 238, 166], [92, 118, 92], night));
+    const frogEye = css(mix([244, 250, 212], [148, 172, 146], night));
+
+    for (const fr of st.lilyFrogs) {
+      const pad = lilies[fr.lilyIdx];
+      if (!pad) continue;
+      const padBob = Math.sin(t * 1.6 + fr.lilyIdx * 2) * 0.5;
+      const baseX = pad.x + (pad.flower ? 0 : 1);
+      const baseY = pad.y - 1 + padBob;
+
+      if (fr.hopOut > 0) {
+        if (fr.hopOut < 0.72) {
+          // Cute parabolic leap off the lily pad into the shallows
+          const hu = fr.hopOut / 0.72;
+          const fx = baseX + fr.facing * hu * 9;
+          const fy = baseY - Math.sin(hu * Math.PI) * 6.5 + hu * 2;
+          px(ctx, frogMid, fx, fy - 1, 3, 2);
+          px(ctx, frogDark, fx - fr.facing, fy + 1, 2, 1);
+        } else {
+          // Tiny concentric plop splash when frog lands in water
+          const su = (fr.hopOut - 0.72) / 0.28;
+          const sxp = baseX + fr.facing * 9 + 1;
+          const syp = baseY + 2;
+          const r = 1 + su * 4.5;
+          const sa = (1 - su) * 0.75;
+          px(ctx, `rgba(225,248,252,${sa})`, sxp - r, syp, 1, 1);
+          px(ctx, `rgba(225,248,252,${sa})`, sxp + r, syp, 1, 1);
+          if (su < 0.5) px(ctx, `rgba(245,252,255,${sa})`, sxp, syp - 1 - su * 2, 1, 1);
+        }
+      } else {
+        const croak = Math.sin(t * 3.4 + fr.seed) > 0.76;
+        const blink = (t + fr.seed * 3.1) % 4.2 > 4.02;
+        // Compact seated frog silhouette
+        px(ctx, frogDark, baseX, baseY - 1, 4, 2);
+        px(ctx, frogMid, baseX + (fr.facing > 0 ? 1 : 0), baseY - 2, 3, 2);
+        px(ctx, frogLight, baseX + 1, baseY - 2, 2, 1);
+        // Throat puff when croaking
+        const throatX = fr.facing > 0 ? baseX + 3 : baseX;
+        px(ctx, frogThroat, throatX, baseY - 1, 1, croak ? 2 : 1);
+        // Tiny expressive eye
+        const eyeX = fr.facing > 0 ? baseX + 2 : baseX + 1;
+        px(ctx, blink ? frogDark : frogEye, eyeX, baseY - 3, 1, 1);
+      }
+    }
+  }
 
   // Wooden Willow Dock on far left (x: 0..34)
   const dockY = HORIZON + 12;
@@ -1500,39 +1712,29 @@ export function drawScene(
     px(ctx, `rgba(245,252,255,${st.surfaceSplash})`, sx, sy - age * 3, 1, 2);
   }
 
-  // 17. Weather Overlays: Gradual Rain & Smooth Rain-Only Mist (no blocky fog stripes)
+  // 17. Weather Overlays: Layered Valley Mist Puffs & Physically-Aligned Rainfall
   if (rainAmt > 0.01) {
-    // Smooth full-height overcast tint so there is no sharp seam at HORIZON
-    const skyShade = (weather === "storm" ? 0.25 : 0.15) * rainAmt;
-    const overcast = ctx.createLinearGradient(0, 0, 0, H);
-    const shadeRgb = weather === "storm" ? "12,22,38" : "19,32,51";
+    // Subtle upper-sky raincloud shadow only (foreground stays crisp so depth fog reads naturally!)
+    const skyShade = (isStormWeather ? 0.2 : 0.1) * rainAmt;
+    const overcast = ctx.createLinearGradient(0, 0, 0, HORIZON + 20);
+    const shadeRgb = isStormWeather ? "12,22,38" : "19,32,51";
     overcast.addColorStop(0, `rgba(${shadeRgb},${skyShade})`);
-    overcast.addColorStop(0.58, `rgba(${shadeRgb},${skyShade * 0.85})`);
-    overcast.addColorStop(1, `rgba(${shadeRgb},${skyShade * 0.45})`);
+    overcast.addColorStop(0.75, `rgba(${shadeRgb},${skyShade * 0.4})`);
+    overcast.addColorStop(1, `rgba(${shadeRgb},0)`);
     ctx.fillStyle = overcast;
-    ctx.fillRect(0, 0, W, H);
+    ctx.fillRect(0, 0, W, HORIZON + 20);
 
-    // Smooth atmospheric mist that only appears during rain (continuous day/night tint)
-    const mistCol = mix([195, 218, 228], [95, 120, 145], night);
-    const mistGrad = ctx.createLinearGradient(0, HORIZON - 32, 0, HORIZON + 46);
-    mistGrad.addColorStop(0, rgba(mistCol, 0));
-    mistGrad.addColorStop(0.32, rgba(mistCol, (0.085 - 0.03 * night) * rainAmt));
-    mistGrad.addColorStop(0.5, rgba(mistCol, (0.135 - 0.04 * night) * rainAmt));
-    mistGrad.addColorStop(0.72, rgba(mistCol, (0.075 - 0.025 * night) * rainAmt));
-    mistGrad.addColorStop(1, rgba(mistCol, 0));
-    ctx.fillStyle = mistGrad;
-    ctx.fillRect(0, HORIZON - 32, W, 78);
-
-    // Soft drifting radial mist puffs along the water surface (no hard edges)
-    for (let m = 0; m < 4; m++) {
-      const mRad = 52 + (m % 2) * 18;
-      const mxp = ((m * 95 + t * (2.2 + m * 0.45)) % (W + mRad * 2)) - mRad;
-      const myp = HORIZON - 2 + Math.sin(t * 0.4 + m * 1.7) * 5 + (m % 2) * 8;
-      const puff = ctx.createRadialGradient(mxp, myp, 2, mxp, myp, mRad);
-      const puffAlpha = (0.075 - 0.025 * night) * rainAmt;
-      puff.addColorStop(0, rgba(mistCol, puffAlpha));
-      puff.addColorStop(0.55, rgba(mistCol, puffAlpha * 0.45));
-      puff.addColorStop(1, rgba(mistCol, 0));
+    // Drifting low-lying fog banks rolling across the valley & far lake surface (realistic short visibility)
+    for (let m = 0; m < 6; m++) {
+      const mRad = 44 + (m % 3) * 18;
+      const speed = 2.0 + (m % 3) * 0.65;
+      const mxp = ((m * 72 + t * speed) % (W + mRad * 2)) - mRad;
+      const myp = HORIZON - 14 + (m % 3) * 14 + Math.sin(t * 0.35 + m * 1.9) * 4;
+      const puff = ctx.createRadialGradient(mxp, myp, 3, mxp, myp, mRad);
+      const puffAlpha = (0.14 - 0.03 * night) * fogDensity;
+      puff.addColorStop(0, rgba(fogCol, puffAlpha));
+      puff.addColorStop(0.5, rgba(fogCol, puffAlpha * 0.48));
+      puff.addColorStop(1, rgba(fogCol, 0));
       ctx.fillStyle = puff;
       ctx.fillRect(mxp - mRad, myp - mRad, mRad * 2, mRad * 2);
     }
@@ -1735,11 +1937,16 @@ export function presentLake(
   const top = Math.round((height - H) * 0.54);
   const d = dayInfo(st.dayTime ?? st.t);
   const night = nightFactor(d.phase);
+  const rainAmt = clamp01(st.rain ?? (st.weather === "rain" || st.weather === "storm" ? 1 : 0));
+  const isStormWeather = st.weather === "storm";
+  const fogDensity = clamp01(rainAmt * (isStormWeather ? 1.12 : 0.96));
+  const fogCol = rainFogColor(night, isStormWeather);
+  const fogSkyTop = mix(fogCol, [58, 72, 92], 0.36 * (1 - night));
+  const topSky = mix(pick(SKY_TOP, d), fogSkyTop, fogDensity * 0.68);
   if (height > H) {
-    const sky = pick(SKY_TOP, d);
     const grad = view.createLinearGradient(0, 0, 0, height);
-    grad.addColorStop(0, css(mix(sky, [3, 17, 43], 0.56)));
-    grad.addColorStop(top / height, css(sky));
+    grad.addColorStop(0, css(mix(topSky, [3, 17, 43], 0.56)));
+    grad.addColorStop(top / height, css(topSky));
     grad.addColorStop((top + H) / height, css(pick(WATER_DEEP, d)));
     grad.addColorStop(1, "#031321");
     view.fillStyle = grad;
@@ -1756,42 +1963,108 @@ export function presentLake(
   }
   view.drawImage(lake, -origin, top);
   if (height > H) {
-    const sky = pick(SKY_TOP, d);
     const water = pick(WATER_DEEP, d);
     const blend = view.createLinearGradient(0, top, 0, top + H);
-    blend.addColorStop(0, css(sky));
-    blend.addColorStop(0.055, rgba(sky, 0));
+    blend.addColorStop(0, css(topSky));
+    blend.addColorStop(0.055, rgba(topSky, 0));
     blend.addColorStop(0.93, rgba(water, 0));
     blend.addColorStop(1, css(water));
     view.fillStyle = blend;
     view.fillRect(0, top, width, H);
-    if (night > 0.05)
+    if (night > 0.05 && rainAmt < 0.7)
       for (let i = 0; i < 45; i++) {
         px(
           view,
-          rgba([255, 250, 221], night * (0.45 + 0.35 * Math.sin(st.t + i))),
+          rgba([255, 250, 221], night * (1 - rainAmt * 1.2) * (0.45 + 0.35 * Math.sin(st.t + i))),
           hash(i + 31) * width,
           hash(i + 7) * top,
         );
       }
   }
-  // Wind-blown reeds at the near bank.
+  // Wind-blown reeds at the near bank (frontmost foreground layer), with a random frog nestled among the grass!
   const cattailHighlight = css(mix([212, 133, 69], [114, 81, 73], night));
-  for (const sign of [-1, 1]) {
-    for (let i = 0; i < 42; i++) {
-      const seed = i + sign * 110;
-      const x = (sign === 1 ? 0 : width) + sign * (hash(seed) * width * 0.18 - 4);
-      const h = Math.floor(
-        (9 + hash(seed + 91) * 44) * Math.max(0.1, 1 - Math.min(x, width - x) / (width * 0.2)),
-      );
-      const tip = x + Math.sin(st.t * 0.85 + i) * 2 + hash(seed + 3) * 14 - 7;
-      const c = i < 22 ? "#123737" : "#051e28";
-      line(view, c, x, height, tip, height - h);
-      line(view, c, x + 1, height, tip, height - h * 0.72);
-      if (i % 6 === 0) {
-        px(view, "#412a28", tip - 1, height - h - 5, 3, 7);
-        px(view, cattailHighlight, tip, height - h - 5, 1, 4);
+  const drawBankReeds = (fromIdx: number, toIdx: number) => {
+    for (const sign of [-1, 1]) {
+      for (let i = fromIdx; i < toIdx; i++) {
+        const seed = i + sign * 110;
+        const x = (sign === 1 ? 0 : width) + sign * (hash(seed) * width * 0.18 - 4);
+        const h = Math.floor(
+          (9 + hash(seed + 91) * 44) * Math.max(0.1, 1 - Math.min(x, width - x) / (width * 0.2)),
+        );
+        const tip = x + Math.sin(st.t * 0.85 + i) * 2 + hash(seed + 3) * 14 - 7;
+        const c = i < 22 ? "#123737" : "#051e28";
+        line(view, c, x, height, tip, height - h);
+        line(view, c, x + 1, height, tip, height - h * 0.72);
+        if (i % 6 === 0) {
+          px(view, "#412a28", tip - 1, height - h - 5, 3, 7);
+          px(view, cattailHighlight, tip, height - h - 5, 1, 4);
+        }
       }
     }
+  };
+
+  // Back half of foreground bank reeds
+  drawBankReeds(0, 22);
+
+  // Foreground Frog (Kodok) perched right among the frontmost grass blades (bottom-left or bottom-right)
+  if (st.bankFrog) {
+    const bf = st.bankFrog;
+    const facing = bf.side < 0 ? 1 : -1; // faces inward toward the lake
+    const baseX =
+      bf.side < 0
+        ? Math.round(width * (0.04 + bf.xFrac * 0.12))
+        : Math.round(width * (0.84 + bf.xFrac * 0.1));
+    const perchY = height - 16;
+
+    // Small mossy grass tussock / leaf clump tucked cleanly among the foreground reeds
+    px(view, css(mix([24, 62, 42], [9, 26, 22], night)), baseX - 2, perchY + 2, 11, 5);
+    px(view, css(mix([44, 98, 58], [16, 42, 32], night)), baseX - 1, perchY + 1, 9, 2);
+
+    // Smooth hop-in arrival and hop-out departure arc
+    let hopX = 0;
+    let hopY = 0;
+    if (bf.enter < 1) {
+      const u = bf.enter;
+      hopX = -facing * (1 - u) * 12;
+      hopY = -Math.sin(u * Math.PI) * 8 + (1 - u) * 5;
+    } else if (bf.exit > 0) {
+      const u = bf.exit;
+      hopX = facing * u * 14;
+      hopY = -Math.sin(u * Math.PI) * 9 + u * 6;
+    }
+
+    const fx = Math.round(baseX + hopX);
+    const fy = Math.round(perchY + hopY);
+    const croak = bf.enter >= 1 && bf.exit === 0 && Math.sin(st.t * 3.1 + bf.seed) > 0.72;
+    const blink = (st.t + bf.seed * 2.7) % 3.8 > 3.62;
+
+    const fgDark = css(mix([38, 92, 46], [14, 38, 28], night));
+    const fgMid = css(mix([72, 148, 66], [26, 62, 44], night));
+    const fgHi = css(mix([124, 198, 98], [44, 92, 64], night));
+    const fgThroat = css(mix([214, 238, 158], [88, 118, 92], night));
+    const fgEye = css(mix([246, 252, 214], [148, 174, 146], night));
+
+    // Close-up foreground pixel frog (~7x5 px)
+    // Tucked hind haunch & feet
+    px(view, fgDark, facing > 0 ? fx : fx + 3, fy - 1, 4, 3);
+    px(view, fgDark, fx, fy + 1, 7, 1);
+    // Plump arched body & bright back highlight
+    px(view, fgMid, fx + 1, fy - 3, 5, 4);
+    px(view, fgHi, facing > 0 ? fx + 1 : fx + 2, fy - 3, 4, 1);
+    // Cute throat sac puffing gently when croaking
+    const throatX = facing > 0 ? fx + 5 : fx + 1;
+    px(view, fgThroat, throatX, fy - 1, 2, croak ? 2 : 1);
+    // Two cute raised frog eyes with dark pupil & blinking
+    const eye1X = facing > 0 ? fx + 4 : fx + 2;
+    const eye2X = facing > 0 ? fx + 2 : fx + 4;
+    px(view, fgMid, eye1X, fy - 4, 2, 1);
+    px(view, blink ? fgDark : fgEye, eye1X, fy - 5, 2, 2);
+    px(view, blink ? fgDark : fgEye, eye2X, fy - 4, 1, 1);
+    if (!blink) {
+      px(view, "#14221a", facing > 0 ? eye1X + 1 : eye1X, fy - 5, 1, 1);
+    }
   }
+
+  // Front half of foreground bank reeds (partially framing the frog among the grass blades!)
+  drawBankReeds(22, 42);
 }

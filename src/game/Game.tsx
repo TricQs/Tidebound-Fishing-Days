@@ -23,6 +23,9 @@ import {
   HORIZON,
   type SceneState,
   type SubFish,
+  type LilyFrog,
+  type BankFrog,
+  type Swan,
 } from "./scene";
 import { TitleScreen } from "./TitleScreen";
 import {
@@ -134,6 +137,12 @@ interface G extends SceneState {
   facing: number;
   rainTarget: number;
   subFish: SubFish[];
+  lilyFrogs: LilyFrog[];
+  nextLilyFrogAt: number;
+  bankFrog: BankFrog | null;
+  nextBankFrogAt: number;
+  swans: Swan[];
+  nextSwanAt: number;
   rainLeft: number;
   nextRainAt: number;
   fishJump: number;
@@ -302,6 +311,12 @@ export function Game() {
     facing: 1,
     rainTarget: 0,
     subFish: createInitialSubFish(),
+    lilyFrogs: [],
+    nextLilyFrogAt: 3 + Math.random() * 6,
+    bankFrog: null,
+    nextBankFrogAt: 5 + Math.random() * 8,
+    swans: [],
+    nextSwanAt: 7 + Math.random() * 11,
     rainLeft: 0,
     nextRainAt: 600,
     fishJump: 0,
@@ -969,6 +984,88 @@ export function Game() {
           G.surfaceX = 45 + Math.random() * 255;
           G.surfaceY = HORIZON + 4 + Math.random() * 58;
           G.nextSplashAt = 12 + Math.random() * 20;
+        }
+
+        // Ambient Lilypad Frogs (randomly appear on lily pads, blink/croak, then hop into the lake)
+        for (let i = G.lilyFrogs.length - 1; i >= 0; i--) {
+          const fr = G.lilyFrogs[i]!;
+          if (fr.hopOut > 0) {
+            fr.hopOut += dt / 0.85;
+            if (fr.hopOut >= 1) G.lilyFrogs.splice(i, 1);
+          } else {
+            fr.life += dt;
+            if (fr.life >= fr.maxLife) fr.hopOut = 0.001;
+          }
+        }
+        G.nextLilyFrogAt -= dt;
+        if (G.nextLilyFrogAt <= 0) {
+          if (G.lilyFrogs.length < 2) {
+            const freePads = [0, 1, 2, 3].filter(
+              (idx) => !G.lilyFrogs.some((f) => f.lilyIdx === idx),
+            );
+            if (freePads.length > 0) {
+              const padIdx = freePads[Math.floor(Math.random() * freePads.length)]!;
+              G.lilyFrogs.push({
+                lilyIdx: padIdx,
+                life: 0,
+                maxLife: 16 + Math.random() * 20,
+                hopOut: 0,
+                facing: Math.random() < 0.5 ? 1 : -1,
+                seed: Math.random() * 100,
+              });
+            }
+          }
+          G.nextLilyFrogAt = 12 + Math.random() * 22;
+        }
+
+        // Ambient Foreground Grass Frog (randomly appears in the frontmost reed layer, bottom-left or right)
+        if (G.bankFrog) {
+          const bf = G.bankFrog;
+          if (bf.enter < 1) {
+            bf.enter = Math.min(1, bf.enter + dt / 0.55);
+          } else if (bf.exit > 0) {
+            bf.exit += dt / 0.6;
+            if (bf.exit >= 1) G.bankFrog = null;
+          } else {
+            bf.life += dt;
+            if (bf.life >= bf.maxLife) bf.exit = 0.001;
+          }
+        } else {
+          G.nextBankFrogAt -= dt;
+          if (G.nextBankFrogAt <= 0) {
+            G.bankFrog = {
+              side: Math.random() < 0.5 ? -1 : 1,
+              xFrac: 0.22 + Math.random() * 0.52,
+              life: 0,
+              maxLife: 18 + Math.random() * 20,
+              enter: 0,
+              exit: 0,
+              seed: Math.random() * 100,
+            };
+            G.nextBankFrogAt = 14 + Math.random() * 24;
+          }
+        }
+
+        // Ambient Graceful Swans (randomly glide across the lake solo or with a baby cygnet)
+        for (let i = G.swans.length - 1; i >= 0; i--) {
+          const sw = G.swans[i]!;
+          sw.x += sw.dir * sw.speed * dt;
+          if (sw.x < -30 || sw.x > W + 30) G.swans.splice(i, 1);
+        }
+        G.nextSwanAt -= dt;
+        if (G.nextSwanAt <= 0) {
+          if (G.swans.length < 2 && G.rain < 0.75) {
+            const dir: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
+            G.swans.push({
+              x: dir > 0 ? -16 : W + 16,
+              y: HORIZON + 8 + Math.random() * 10,
+              dir,
+              speed: 6.2 + Math.random() * 3.2,
+              hasCygnet: Math.random() < 0.45,
+              seed: Math.random() * 100,
+            });
+          }
+          G.nextSwanAt = 20 + Math.random() * 28;
         }
 
         // Sky Birds & Night Meteors

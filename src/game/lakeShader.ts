@@ -50,7 +50,7 @@ void main(){
     mirror.y=clamp(mirror.y,.5,103.5);
     vec3 reflection=texture2D(scene,mirror/size).rgb;
     float fresnel=mix(.83,.12,smoothstep(.0,1.,d));
-    color=mix(color,reflection*vec3(.93,1.,1.04),fresnel*(1.-rain*.45));
+    color=mix(color,reflection*vec3(.93,1.,1.04),fresnel*(1.-rain*.58));
     float path=exp(-abs(delta.x+waves*(2.+d*6.))/(4.+d*16.));
     float glitter=smoothstep(.4,1.35,waves+row*.44);
     color+=tint*strength*path*(.24+glitter*1.55)*(1.-d*.65);
@@ -60,53 +60,54 @@ void main(){
   }
 
   // --- 2. Volumetric Atmospheric God Rays (RDR2-style occluded crepuscular scattering) ---
-  // Marches from the sun/moon through the mountain, pine-treeline, and cloud occlusion mask
-  // so broad soft misty shafts pour through mountain passes, clouds, and far valleys onto the lake.
+  // Only illuminates when the sun/moon is unoccluded in open sky (never shines through solid terrain).
   if(rayStrength>0.01){
-    float dither=bayer4(p);
-    float totalDist=max(dist,1.);
-    float stepLen=totalDist/40.;
-    float beam=1.;
-    float scatter=0.;
-
-    for(int i=0;i<40;i++){
-      float u=(float(i)+dither)/40.;
-      vec2 sp=mix(light,p,u);
-      vec2 uv=clamp(sp/size,vec2(.002),vec2(.998));
-      float vis=texture2D(mask,uv).r;
-      // Only occlude above the shoreline and outside the tiny immediate sun disc
-      float occ=(1.-vis)*smoothstep(3.,10.,u*totalDist)*step(sp.y,104.5);
-      beam*=exp(-occ*stepLen*.11);
-      // Valley mist density peaks near mountain foothills & treeline for authentic aerial depth
-      float mist=.38+1.02*exp(-pow((sp.y-85.)/38.,2.));
-      float falloff=exp(-u*totalDist*.0032);
-      scatter+=beam*mist*falloff;
-    }
-    scatter/=40.;
-
-    // Pure smooth Mie forward-scattering aura around the sun/moon (zero radial spoke lines)
     float sunOpen=texture2D(mask,clamp(light/size,vec2(.002),vec2(.998))).r;
-    float aura=(.20*exp(-dist*.036)+.08*exp(-dist*.011))*(.45+.55*sunOpen);
+    if(sunOpen>0.01){
+      float dither=bayer4(p);
+      float totalDist=max(dist,1.);
+      float stepLen=totalDist/40.;
+      float beam=sunOpen;
+      float scatter=0.;
 
-    // Extra luminous depth where sunlit mist washes across distant mountains, pine ridges & valleys
-    float pixelMask=texture2D(mask,p/size).r;
-    float valleyBoost=mix(1.48,.76,pixelMask)*exp(-pow((p.y-82.)/50.,2.));
+      for(int i=0;i<40;i++){
+        float u=(float(i)+dither)/40.;
+        vec2 sp=mix(light,p,u);
+        vec2 uv=clamp(sp/size,vec2(.002),vec2(.998));
+        float vis=texture2D(mask,uv).r;
+        // Occlude strictly by mountains, pine treeline, and clouds along the ray path
+        float occ=(1.-vis)*step(sp.y,104.5);
+        beam*=exp(-occ*stepLen*.11);
+        // Valley mist density peaks near mountain foothills & treeline for authentic aerial depth
+        float mist=.38+1.02*exp(-pow((sp.y-85.)/38.,2.));
+        float falloff=exp(-u*totalDist*.0032);
+        scatter+=beam*mist*falloff;
+      }
+      scatter/=40.;
 
-    // Smooth continuation from sky & mountains across the distant misty lake (no hard cut at y=104)
-    float spatialEnv=depth<0.?1.:smoothstep(74.,-6.,depth)*.70;
+      // Pure smooth Mie forward-scattering aura (strictly zeroed when blocked behind terrain)
+      float aura=(.20*exp(-dist*.036)+.08*exp(-dist*.011))*sunOpen;
 
-    // Higher-opacity pure occluded volumetric god rays (shaped solely by mountains, pines & clouds)
-    float volShaft=pow(clamp(scatter*1.38,0.,1.35),1.22)*(.46+.54*valleyBoost);
-    float totalLight=rayStrength*spatialEnv*(aura+volShaft*.78);
+      // Extra luminous depth where sunlit mist washes across distant mountains, pine ridges & valleys
+      float pixelMask=texture2D(mask,p/size).r;
+      float valleyBoost=mix(1.48,.76,pixelMask)*exp(-pow((p.y-82.)/50.,2.));
 
-    // Balanced highlight rolloff: dramatic golden volumetric shafts across valleys without clipping snow
-    vec3 rayCol=mix(tint,vec3(1.,.80,.48),.30*(1.-night));
-    color+=rayCol*totalLight*(1.-color*.56);
+      // Smooth continuation from sky & mountains across the distant misty lake (no hard cut at y=104)
+      float spatialEnv=depth<0.?1.:smoothstep(74.,-6.,depth)*.70;
 
-    // Subtle warm horizon scatter glow during daylight / golden hour
-    if(depth<8.){
-      float horizGlow=exp(-abs(depth+14.)*.095)*(.07+.07*low)*(1.-night)*(1.-rain*.7);
-      color+=vec3(1.,.60,.30)*horizGlow*(1.-color*.62);
+      // Higher-opacity pure occluded volumetric god rays (shaped solely by mountains, pines & clouds)
+      float volShaft=pow(clamp(scatter*1.38,0.,1.35),1.22)*(.46+.54*valleyBoost);
+      float totalLight=rayStrength*sunOpen*spatialEnv*(aura+volShaft*.78);
+
+      // Balanced highlight rolloff: dramatic golden volumetric shafts across valleys without clipping snow
+      vec3 rayCol=mix(tint,vec3(1.,.80,.48),.30*(1.-night));
+      color+=rayCol*totalLight*(1.-color*.56);
+
+      // Subtle warm horizon scatter glow during daylight / golden hour
+      if(depth<8.){
+        float horizGlow=exp(-abs(depth+14.)*.095)*(.07+.07*low)*(1.-night)*(1.-rain*.7)*sunOpen;
+        color+=vec3(1.,.60,.30)*horizGlow*(1.-color*.62);
+      }
     }
   }
 
