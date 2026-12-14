@@ -386,18 +386,48 @@ export function drawScene(
         }
       }
     }
-    // Subtle Aurora Borealis ribbon fades smoothly in during deep night or biolume
-    const auroraFade = isBiolume ? night : smootherstep(0.5, 0.85, night);
+    // Luminous edge-to-edge Aurora Borealis curtains (full 0..W span so 16:10 / 1920x1200 never clips)
+    const auroraFade = (isBiolume ? night : smootherstep(0.48, 0.84, night)) * (1 - rainAmt * 0.65);
     if (auroraFade > 0.01) {
-      const auroraAlpha = (isBiolume ? 0.24 : 0.09) * auroraFade;
-      for (let x = 20; x < W - 20; x += 2) {
-        const ay = 18 + Math.sin(x * 0.035 + t * 0.4) * 6 + Math.cos(x * 0.08 - t * 0.25) * 3;
-        const ah = 6 + Math.sin(x * 0.06 + t * 0.7) * 4;
-        if (ay + ah < ridgeAt(x)) {
-          px(ctx, `rgba(80,245,210,${auroraAlpha})`, x, ay, 2, ah);
-          px(ctx, `rgba(168,85,247,${auroraAlpha * 0.6})`, x, ay - 3, 2, 3);
+      const baseStrength = (isBiolume ? 0.42 : 0.27) * auroraFade;
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      for (let x = 0; x < W; x += 1) {
+        const ridge = ridgeAt(x);
+        const wave1 = Math.sin(x * 0.024 + t * 0.34) * 5.2;
+        const wave2 = Math.cos(x * 0.058 - t * 0.22) * 2.6;
+        const ay = 24 + wave1 + wave2;
+        const ray = 0.5 + 0.5 * Math.sin(x * 0.13 + t * 1.1 + Math.sin(x * 0.042 - t * 0.45) * 2.1);
+        const rawH = 8 + Math.sin(x * 0.048 + t * 0.6) * 3 + ray * 4.5;
+        const ah = Math.max(0, Math.min(rawH, ridge - ay));
+        if (ah < 2) continue;
+
+        const colAlpha = baseStrength * (0.68 + 0.32 * ray);
+        const bottomY = ay + ah;
+
+        // Luminous emerald-mint lower rim (brightest edge of real northern lights)
+        px(ctx, `rgba(118,255,208,${Math.min(0.85, colAlpha * 1.3)})`, x, bottomY - 2, 1, 2);
+        // Vibrant emerald-teal core curtain
+        const coreH = Math.max(1, ah - 4);
+        px(ctx, `rgba(56,238,196,${colAlpha * 0.82})`, x, ay + 2, 1, coreH);
+        // Soft cyan-blue upper glow
+        px(ctx, `rgba(88,186,255,${colAlpha * 0.48})`, x, ay - 1, 1, 3);
+        // Delicate violet-magenta upper crown rising with active shimmer rays
+        const crownH = 2.5 + ray * 3.5;
+        const crownTop = Math.max(10, ay - 1 - crownH);
+        const crownDrawH = ay - 1 - crownTop;
+        if (crownDrawH > 0.5) {
+          px(ctx, `rgba(182,98,255,${colAlpha * 0.46})`, x, crownTop, 1, crownDrawH);
+        }
+
+        // Secondary softer ribbon gliding slightly behind the primary curtain for depth
+        const ay2 = 19 + Math.sin(x * 0.019 - t * 0.25 + 1.4) * 4.2;
+        const ah2 = Math.max(0, Math.min(5 + ray * 2.5, ridge - ay2));
+        if (ah2 >= 1.5 && ay2 >= 10) {
+          px(ctx, `rgba(74,232,212,${colAlpha * 0.34})`, x, ay2, 1, ah2);
         }
       }
+      ctx.restore();
     }
   }
 
