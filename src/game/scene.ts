@@ -1,3 +1,4 @@
+import type { createLakeShader } from "./lakeShader";
 import type { WeatherKind } from "./data";
 
 export const W = 320;
@@ -16,16 +17,17 @@ const mix = (a: RGB, b: RGB, t: number): RGB => [
   a[2] + (b[2] - a[2]) * t,
 ];
 const css = (c: RGB) => `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`;
-const rgba = (c: RGB, a: number) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${Math.max(0, Math.min(1, a))})`;
+const rgba = (c: RGB, a: number) =>
+  `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${Math.max(0, Math.min(1, a))})`;
 
 // keyframes: dawn, day, dusk, night
-const SKY_TOP = ["#3d5a80", "#4585b4", "#3b3561", "#081021"].map(hex);
-const SKY_BOT = ["#f6b77b", "#bfe3e8", "#f08356", "#1b2847"].map(hex);
+const SKY_TOP = ["#5367aa", "#368fc3", "#3b3561", "#081021"].map(hex);
+const SKY_BOT = ["#ffab68", "#fff0c4", "#f08356", "#1b2847"].map(hex);
 const MTN_FAR = ["#6b7aa1", "#799fb6", "#685076", "#10192c"].map(hex);
 const MTN_NEAR = ["#3e5470", "#456b78", "#3d3252", "#080f1c"].map(hex);
 const PINE = ["#1f3a3f", "#22463d", "#202538", "#050a13"].map(hex);
-const WATER = ["#1d4a5e", "#1d5b6d", "#22344e", "#0a182b"].map(hex);
-const WATER_DEEP = ["#0e2539", "#0c2d40", "#111a30", "#040a16"].map(hex);
+const WATER = ["#397980", "#42a6ab", "#22344e", "#0a182b"].map(hex);
+const WATER_DEEP = ["#0b3748", "#0c4858", "#111a30", "#040a16"].map(hex);
 
 export const CYCLE = 840; // 7 minutes of daylight and 7 minutes of night
 
@@ -44,10 +46,13 @@ const hash = (n: number) => {
   return x - Math.floor(x);
 };
 
-// The camera is anchored at the dock, so terrain is static (no time-based scrolling).
-const farRidgeY = (x: number) => 60 + Math.sin(x * 0.03) * 11 + Math.sin(x * 0.071 + 1) * 6 + Math.sin(x * 0.013) * 8;
-const farRidgeSlope = (x: number) =>
-  Math.cos(x * 0.03) * 0.33 + Math.cos(x * 0.071 + 1) * 0.426 + Math.cos(x * 0.013) * 0.104;
+const farRidgeY = (x: number) =>
+  37 +
+  Math.abs(Math.sin(x * 0.025 - 0.63)) * 24 +
+  Math.abs(Math.sin(x * 0.074 + 1)) * 7 +
+  Math.sin(x * 0.27) * 2 +
+  hash(Math.floor(x)) * 2;
+const farRidgeSlope = (x: number) => (farRidgeY(x + 3) - farRidgeY(x - 3)) / 6;
 const nearRidgeY = (x: number) => 79 + Math.sin(x * 0.045 + 2) * 6 + Math.sin(x * 0.11) * 3;
 const nearRidgeSlope = (x: number) => Math.cos(x * 0.045 + 2) * 0.27 + Math.cos(x * 0.11) * 0.33;
 
@@ -126,7 +131,14 @@ function px(ctx: CanvasRenderingContext2D, c: string, x: number, y: number, w = 
   ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
 }
 
-function line(ctx: CanvasRenderingContext2D, c: string, x0: number, y0: number, x1: number, y1: number) {
+function line(
+  ctx: CanvasRenderingContext2D,
+  c: string,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+) {
   const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) | 0;
   ctx.fillStyle = c;
   for (let k = 0; k <= n; k++) {
@@ -168,7 +180,12 @@ function disc(ctx: CanvasRenderingContext2D, c: string, cx: number, cy: number, 
   }
 }
 
-export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
+export function drawScene(
+  ctx: CanvasRenderingContext2D,
+  st: SceneState,
+  actor: CanvasRenderingContext2D,
+  shader?: ReturnType<typeof createLakeShader>,
+) {
   const { t } = st;
   const d = dayInfo(t);
   const weather: WeatherKind = st.weather ?? ((st.rain ?? 0) > 0 ? "rain" : "clear");
@@ -181,13 +198,16 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
     bot = pick(SKY_BOT, d);
 
   // 1. Sky gradient bands
-  const bands = 16;
+  const bands = 52;
   for (let b = 0; b < bands; b++) {
     ctx.fillStyle = css(mix(top, bot, b / (bands - 1)));
     ctx.fillRect(0, Math.floor((b * HORIZON) / bands), W, Math.ceil(HORIZON / bands) + 1);
   }
 
-  const ridgeAt = mountainLineY;
+  const pan = (st.boatX ?? 68) - 68;
+  const farOffset = Math.round(pan * 0.045);
+  const nearOffset = Math.round(pan * 0.105);
+  const ridgeAt = (x: number) => Math.min(farRidgeY(x + farOffset), nearRidgeY(x + nearOffset));
   const night = d.i === 3 ? 1 - d.s : d.j === 3 ? d.s : 0;
 
   // Sun (phase 0..2) and Moon (phase 2..4) both rise from behind the left mountains (y = 93)
@@ -209,7 +229,8 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
 
   // 2. Stars & Bioluminescent Aurora
   const starTwinkle = (k: number) =>
-    0.15 + 0.85 * (0.5 + 0.5 * Math.sin(t * (0.9 + hash(k + 333) * 1.4) + hash(k + 444) * Math.PI * 2));
+    0.15 +
+    0.85 * (0.5 + 0.5 * Math.sin(t * (0.9 + hash(k + 333) * 1.4) + hash(k + 444) * Math.PI * 2));
   if (night > 0.05) {
     for (let k = 0; k < 48; k++) {
       const starX = hash(k) * W,
@@ -245,7 +266,14 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
     const meteorX = sx0 + elapsed * 34,
       meteorY = sy0 + elapsed * 36;
     const glow = Math.max(0.24, 0.95 - elapsed * 0.16);
-    line(ctx, `rgba(255,247,224,${glow * 0.32})`, meteorX - 16, meteorY - 12, meteorX - 8, meteorY - 6);
+    line(
+      ctx,
+      `rgba(255,247,224,${glow * 0.32})`,
+      meteorX - 16,
+      meteorY - 12,
+      meteorX - 8,
+      meteorY - 6,
+    );
     line(ctx, `rgba(255,247,224,${glow * 0.78})`, meteorX - 8, meteorY - 6, meteorX, meteorY);
     px(ctx, `rgba(255,255,243,${glow})`, meteorX, meteorY, 2, 1);
   }
@@ -266,7 +294,8 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
   if (moon) {
     for (let y = -6; y <= 6; y++)
       for (let x = -6; x <= 6; x++)
-        if ((x + 3) * (x + 3) + (y - 1) * (y - 1) <= 20 && x * x + y * y <= 36) px(ctx, "#d7cfb3", mx + x, my + y);
+        if ((x + 3) * (x + 3) + (y - 1) * (y - 1) <= 20 && x * x + y * y <= 36)
+          px(ctx, "#d7cfb3", mx + x, my + y);
   }
 
   // 5. Far Mountains — static ridges, lit per column by the travelling sun so lit faces sweep across the range
@@ -275,9 +304,9 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
   const skyHaze = mix(bot, top, 0.15);
   const quant = (v: number) => Math.round(v * 8) / 8; // pixel-art banding of the light ramp
   for (let x = 0; x < W; x++) {
-    const y = farRidgeY(x);
+    const y = farRidgeY(x + farOffset);
     const ry = Math.round(y);
-    const diff = quant(ridgeDiffuse(x, y, farRidgeSlope(x), sx, sy));
+    const diff = quant(ridgeDiffuse(x, y, farRidgeSlope(x + farOffset), sx, sy));
     const lit = Math.max(0, diff) * sunStrength;
     const shade = Math.max(0, -diff) * (0.3 + 0.7 * sunStrength);
     const body = lit > 0 ? mix(far, sunCol, lit * 0.3) : mix(far, farShadeCol, shade);
@@ -292,8 +321,9 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
     if (y < 57) {
       // Snowcaps pick up alpenglow on the sun side and cool blue on the shadow side
       const snowBase = mix([246, 244, 238], [96, 114, 146], night);
-      const snow = lit > 0 ? mix(snowBase, sunCol, lit * 0.5) : mix(snowBase, [140, 160, 194], shade * 0.7);
-      const depth = 2 + (x % 3 === 0 ? 1 : 0) + Math.floor((57 - y) * 0.35);
+      const snow =
+        lit > 0 ? mix(snowBase, sunCol, lit * 0.5) : mix(snowBase, [140, 160, 194], shade * 0.7);
+      const depth = 1 + Math.floor((57 - y) * (0.32 + 0.22 * Math.sin((x + farOffset) * 0.82)));
       px(ctx, css(snow), x, ry, 1, depth);
     }
     // Occasional glints on the brightest sunlit crests
@@ -306,9 +336,9 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
   const nearBase = pick(MTN_NEAR, d);
   const nearShadeCol = mix(nearBase, [6, 10, 20], 0.36);
   for (let x = 0; x < W; x++) {
-    const y = nearRidgeY(x);
+    const y = nearRidgeY(x + nearOffset);
     const ry = Math.round(y);
-    const diff = quant(ridgeDiffuse(x, y, nearRidgeSlope(x), sx, sy));
+    const diff = quant(ridgeDiffuse(x, y, nearRidgeSlope(x + nearOffset), sx, sy));
     const lit = Math.max(0, diff) * sunStrength * 0.8;
     const shade = Math.max(0, -diff) * (0.3 + 0.7 * sunStrength);
     const body = lit > 0 ? mix(nearBase, sunCol, lit * 0.24) : mix(nearBase, nearShadeCol, shade);
@@ -319,8 +349,8 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
     ctx.fillRect(x, ry + 2, 1, Math.max(0, HORIZON - ry - 2));
   }
   // Distant mountain waterfall cascading downward through a rocky gorge (at x = 236)
-  const wfScreenX = 236;
-  const wfTop = Math.round(nearRidgeY(wfScreenX)) + 4;
+  const wfScreenX = 236 - nearOffset;
+  const wfTop = Math.round(nearRidgeY(236)) + 4;
   const gorgeRock = css(mix(nearShadeCol, [8, 14, 24], 0.45));
   // Subtle rocky cleft at the top lip of the falls
   px(ctx, gorgeRock, wfScreenX - 1, wfTop - 1, 4, 2);
@@ -371,6 +401,17 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
     1,
   );
 
+  // Distant spruce bands, separated by lake mist.
+  for (let layer = 0; layer < 2; layer++) {
+    const offset = Math.round(pan * (0.14 + layer * 0.04));
+    const tone = css(mix(nearBase, pick(PINE, d), 0.28 + layer * 0.34));
+    for (let x = 0; x < W; x++) {
+      const u = x + offset;
+      const h = 14 - layer * 5 + 6 * Math.sin(u * 0.046 + layer * 3) + hash(u + layer * 471) * 6;
+      px(ctx, tone, x, HORIZON - h, 1, h + 1);
+    }
+  }
+
   // 7. Shoreline Pine Forest (static) with a tiny cabin tucked between the trees
   const pineBase = pick(PINE, d);
   const pine = css(pineBase);
@@ -394,9 +435,9 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
     }
   };
   for (let i = -1; i < W / 7 + 2; i++) {
-    const cx = i * 7 + 3;
+    const cx = i * 7 + Math.floor(hash(i + 42) * 6);
     if (cx > CABIN_X - 5 && cx < CABIN_X + 14) continue; // clearing around the cabin
-    drawPine(cx, 8 + hash(i) * 13);
+    drawPine(cx, 4 + hash(i) * 10 + 6 * Math.sin(cx * 0.051) ** 2);
   }
   // Tall pine standing just behind the cabin roof
   drawPine(CABIN_X + 2, 18);
@@ -449,6 +490,26 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
     disc(ctx, rgba(smokeCol, a), sxp, syp, size);
   }
 
+  // Headlands on either side of the cove.
+  for (const side of [-1, 1]) {
+    for (let i = -9; i < 18; i++) {
+      const edge = i * 4 + Math.round(hash(i + side * 37) * 4) - Math.round(pan * 0.21) * side;
+      const x = side === 1 ? W - edge : edge;
+      const h = Math.round((1 - Math.max(0, i) / 20) * (32 + hash(i + 20 * side) * 47));
+      const shadow = css(mix(pineBase, [3, 16, 32], 0.48));
+      const glint = css(mix(pineBase, sunCol, 0.06 + sunStrength * 0.19));
+      for (let r = 0; r < h; r++) {
+        const hw = Math.floor(
+          (r / h) * h * 0.18 * (0.52 + 0.48 * ((r % 6) / 5)) + hash(i * 77 + r) * 1.5,
+        );
+        const y = HORIZON - h + r;
+        px(ctx, shadow, x - hw, y, hw * 2 + 1);
+        if (r % 6 >= 2)
+          px(ctx, glint, x + (side > 0 ? -hw : Math.floor(hw * 0.45)), y, Math.ceil(hw * 0.56));
+      }
+    }
+  }
+
   // 8. Clouds with volume shading (grey and thicken as the rain builds)
   const cloudCount = 4 + Math.ceil(rainAmt * 4);
   for (let i = 0; i < cloudCount; i++) {
@@ -456,7 +517,9 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
     const x = ((hash(i + 1750) * (W + width) + t * (0.9 + i * 0.22)) % (W + width)) - width;
     const y = 20 + hash(i + 1800) * 28;
     const fade = i < 4 ? 1 : clamp01((rainAmt - (i - 4) * 0.15) * 4);
-    const cloudRgb: RGB = d.isNight ? mix([28, 42, 66], [22, 30, 44], rainAmt) : mix([242, 246, 238], [146, 156, 168], rainAmt);
+    const cloudRgb: RGB = d.isNight
+      ? mix([28, 42, 66], [22, 30, 44], rainAmt)
+      : mix([242, 246, 238], [146, 156, 168], rainAmt);
     const shadeRgb: RGB = d.isNight ? [17, 27, 45] : mix([176, 198, 204], [108, 118, 132], rainAmt);
     const cloud = rgba(cloudRgb, (d.isNight ? 0.72 : 0.66 + rainAmt * 0.18) * fade);
     const cloudShade = rgba(shadeRgb, (d.isNight ? 0.5 : 0.34 + rainAmt * 0.2) * fade);
@@ -493,9 +556,27 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
     px(ctx, rgba([255, 252, 240], rayAlpha * 0.85), mx, my - 8, 1, 17);
     const fvx = W * 0.5 - mx;
     const fvy = HORIZON * 0.58 - my;
-    disc(ctx, rgba([255, 225, 165], 0.11 * bloomK * shimmer), mx + fvx * 0.38, my + fvy * 0.38, 2.2);
-    disc(ctx, rgba([185, 240, 225], 0.09 * bloomK * shimmer), mx + fvx * 0.68, my + fvy * 0.68, 1.5);
-    disc(ctx, rgba([255, 195, 145], 0.08 * bloomK * shimmer), mx + fvx * 0.95, my + fvy * 0.95, 3.0);
+    disc(
+      ctx,
+      rgba([255, 225, 165], 0.11 * bloomK * shimmer),
+      mx + fvx * 0.38,
+      my + fvy * 0.38,
+      2.2,
+    );
+    disc(
+      ctx,
+      rgba([185, 240, 225], 0.09 * bloomK * shimmer),
+      mx + fvx * 0.68,
+      my + fvy * 0.68,
+      1.5,
+    );
+    disc(
+      ctx,
+      rgba([255, 195, 145], 0.08 * bloomK * shimmer),
+      mx + fvx * 0.95,
+      my + fvy * 0.95,
+      3.0,
+    );
     ctx.restore();
   }
 
@@ -510,7 +591,10 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
     for (let i = 0; i < count; i++) {
       const offset = st.birdFlock ? (i - 2) * 6 : 0;
       const bx = centerX + offset;
-      const by = (st.birdY ?? 28) + Math.sin(progress * Math.PI * 2 + i * 0.5) * 1.2 + Math.abs(offset) * 0.35;
+      const by =
+        (st.birdY ?? 28) +
+        Math.sin(progress * Math.PI * 2 + i * 0.5) * 1.2 +
+        Math.abs(offset) * 0.35;
       const wing = 2 + Math.floor((Math.sin(t * 7 + i) + 1) * 0.7);
       line(ctx, birdCol, bx - wing, by - 1, bx, by + 1);
       line(ctx, birdCol, bx, by + 1, bx + wing, by - 1);
@@ -546,7 +630,14 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
       const rx = 65 + r * 62 + Math.sin(t * 0.4 + r) * 8;
       for (let dy = 2; dy < 42; dy += 2) {
         const rw = Math.max(1, 5 - Math.floor(dy / 10));
-        px(ctx, `rgba(190,240,235,${0.065 * rayK * (1 - dy / 42)})`, rx + dy * 0.35, HORIZON + dy, rw, 2);
+        px(
+          ctx,
+          `rgba(190,240,235,${0.065 * rayK * (1 - dy / 42)})`,
+          rx + dy * 0.35,
+          HORIZON + dy,
+          rw,
+          2,
+        );
       }
     }
   }
@@ -560,7 +651,9 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
       const ww = Math.max(1, 13 - k + Math.round(Math.sin(t * 3 + k) * 2));
       px(
         ctx,
-        moon ? `rgba(216,226,238,${0.21 * celestialVis})` : `rgba(255,205,125,${0.22 * celestialVis})`,
+        moon
+          ? `rgba(216,226,238,${0.21 * celestialVis})`
+          : `rgba(255,205,125,${0.22 * celestialVis})`,
         mx - ww / 2 + wob,
         ry,
         ww,
@@ -572,7 +665,14 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
   // Cabin window reflection on the water below the treeline
   if (cabinLit) {
     for (let k = 0; k < 4; k++) {
-      px(ctx, "rgba(255,195,95,0.16)", CABIN_X + Math.sin(t * 3 + k) * 1.5, HORIZON + 2 + k * 2, 3 - k * 0.5, 1);
+      px(
+        ctx,
+        "rgba(255,195,95,0.16)",
+        CABIN_X + Math.sin(t * 3 + k) * 1.5,
+        HORIZON + 2 + k * 2,
+        3 - k * 0.5,
+        1,
+      );
     }
   }
 
@@ -586,9 +686,14 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
     for (let r = 0; r < L.rows; r++) {
       const y = L.y + r * 5;
       for (let k = 0; k < W / L.gap + 2; k++) {
-        const x = ((k * L.gap + hash(k + r * 13 + li * 7) * L.gap + t * L.sp * (r % 2 ? 1 : 0.7)) % (W + L.gap)) - L.gap;
+        const x =
+          ((k * L.gap + hash(k + r * 13 + li * 7) * L.gap + t * L.sp * (r % 2 ? 1 : 0.7)) %
+            (W + L.gap)) -
+          L.gap;
         const pulse = 0.5 + 0.5 * Math.sin(t * 1.5 + k + r);
-        const col = isBiolume ? `rgba(94,242,220,${L.a * pulse * 1.4})` : `rgba(200,235,240,${L.a * pulse})`;
+        const col = isBiolume
+          ? `rgba(94,242,220,${L.a * pulse * 1.4})`
+          : `rgba(200,235,240,${L.a * pulse})`;
         px(ctx, col, x, y + Math.sin(t + k) * 0.6, L.len, 1);
       }
     }
@@ -631,6 +736,24 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
       );
   }
 
+  shader?.draw(ctx, t, mx, my, celestialVis * (moon ? 0.49 : 1), night, rainAmt);
+
+  // Small stars can fall between distorted texture samples. Keep a faint broken glint.
+  if (night > 0.1) {
+    for (let k = 0; k < 48; k++) {
+      const x = hash(k) * W,
+        y = hash(k + 50) * 64;
+      if (y >= ridgeAt(x)) continue;
+      const flicker = night * starTwinkle(k) * (1 - rainAmt) * 0.52;
+      px(
+        ctx,
+        rgba([182, 220, 255], flicker),
+        x + Math.sin(t * 1.8 + k) * 2,
+        HORIZON + (HORIZON - y) * 0.68,
+        2,
+      );
+    }
+  }
   // 11. Underwater Swimming Fish Silhouettes!
   if (st.subFish && st.subFish.length > 0) {
     for (const sf of st.subFish) {
@@ -701,7 +824,14 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
   if (lanternOn) {
     const lGlow = 0.22 + 0.05 * Math.sin(t * 6);
     for (let r = 1; r <= 6; r++) {
-      px(ctx, `rgba(255,195,90,${lGlow * (1 - r / 7)})`, 34 - r, dockY - 11 - r * 0.5, r * 2, r * 2);
+      px(
+        ctx,
+        `rgba(255,195,90,${lGlow * (1 - r / 7)})`,
+        34 - r,
+        dockY - 11 - r * 0.5,
+        r * 2,
+        r * 2,
+      );
     }
     // Tiny 1-pixel moths (laron) fluttering & orbiting around the warm dock lantern
     if (rainAmt < 0.85) {
@@ -719,7 +849,14 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
     }
     // Lantern reflection on dockside water
     for (let k = 0; k < 5; k++) {
-      px(ctx, `rgba(255,195,90,${0.22 - k * 0.035})`, 32 + Math.sin(t * 3 + k) * 1.5, dockY + 12 + k * 3, 4 - k * 0.5, 1);
+      px(
+        ctx,
+        `rgba(255,195,90,${0.22 - k * 0.035})`,
+        32 + Math.sin(t * 3 + k) * 1.5,
+        dockY + 12 + k * 3,
+        4 - k * 0.5,
+        1,
+      );
     }
   }
 
@@ -741,7 +878,14 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
       const radius = 2 + splashAge * 7;
       px(ctx, `rgba(225,246,250,${1 - splashAge})`, fx - radius, waterY, 2, 1);
       px(ctx, `rgba(225,246,250,${1 - splashAge})`, fx + radius, waterY, 2, 1);
-      px(ctx, `rgba(225,246,250,${1 - splashAge})`, fx - radius * 0.5, waterY - splashAge * 3, 1, 2);
+      px(
+        ctx,
+        `rgba(225,246,250,${1 - splashAge})`,
+        fx - radius * 0.5,
+        waterY - splashAge * 3,
+        1,
+        2,
+      );
     }
   }
 
@@ -776,37 +920,10 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
     }
   }
 
-  // Boat & Angler Reflection in Water
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, HORIZON, W, H - HORIZON);
-  ctx.clip();
-  ctx.globalAlpha = 0.28;
-  for (let r = 0; r < 4; r++) {
-    const inset = Math.floor(r * r * 0.18);
-    const reflectedY = 2 * waterline - (by + r);
-    px(
-      ctx,
-      hull[r % 4 === 0 ? 3 : r % 2 ? 1 : 0]!,
-      bx + inset + Math.sin(t * 2 + r) * 2,
-      reflectedY,
-      60 - inset * 2,
-      1,
-    );
-  }
-  px(ctx, "#18333a", ax - 4, 2 * waterline - (ay - 10), 9, 8);
-  px(ctx, "#223b43", facing > 0 ? ax - 4 : ax - 3, 2 * waterline - (ay - 15), 7, 5);
-  px(ctx, "#2d3b46", facing > 0 ? ax - 4 : ax - 5, 2 * waterline - (ay - 17), 10, 2);
-  for (let r = 0; r < 4; r++)
-    px(
-      ctx,
-      "rgba(22,31,41,0.7)",
-      bx + 5 + r * 2 + Math.sin(t * 2.6 + r) * 2,
-      waterline + 6 + r * 3,
-      50 - r * 4,
-      1,
-    );
-  ctx.restore();
+  // Isolate the actual sprite so the reflection follows its gear, posture and upgrades.
+  const lake = ctx;
+  ctx = actor;
+  ctx.clearRect(0, 0, W, H);
 
   // Boat Canopy / Steam Launch Superstructure (mirrors with boat facing)
   if (boatLevel === 2) {
@@ -842,6 +959,14 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
     }
   }
 
+  // Open gunwale, bench and tackle chest above the waterline.
+  px(ctx, "#382638", bx + 3, by - 3, 54, 4);
+  px(ctx, "#b96537", bx + 5, by - 3, 50);
+  px(ctx, "#f8c579", bx + 6, by - 4, 48);
+  px(ctx, "#462e31", mxBoat(9, 10), by - 7, 10, 7);
+  px(ctx, "#b45531", mxBoat(10, 8), by - 6, 8, 5);
+  px(ctx, "#f4b95e", mxBoat(9, 10), by - 6, 10, 1);
+  px(ctx, "#ffe29e", mxBoat(13, 2), by - 5, 2, 2);
   // Boat Hull
   for (let r = 0; r < 8; r++) {
     const inset = Math.floor(r * r * 0.18);
@@ -856,8 +981,22 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
   }
   px(ctx, boatLevel >= 3 ? "#f0c87a" : "#e2a85c", mxBoat(2, 52), by + 3, 52, 1);
 
+  for (let i = 0; i < 5; i++) {
+    px(ctx, "#563338", bx + 7 + i * 11, by, 1, 5);
+    px(ctx, "#ffdb91", bx + 7 + i * 11, by + 1);
+  }
+  px(ctx, "#ffcf80", bx, by, 60);
+  for (let i = 0; i < 8; i++) {
+    px(
+      ctx,
+      "rgba(182,244,238,.52)",
+      bx + 3 + i * 7,
+      by + 8 + Math.sin(t * 2 + i),
+      3 + Math.sin(t + i) * 2,
+    );
+  }
   // Boat Bow Lantern (mounted at the front bow in the direction the boat faces)
-  const hasBoatLantern = boatLevel >= 1 || d.isNight;
+  const hasBoatLantern = boatLevel >= 1 || lanternOn;
   if (hasBoatLantern) {
     const lx = mxBoat(57, 2),
       ly = by - 5;
@@ -866,7 +1005,14 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
     if (lanternOn) {
       const bGlow = 0.25 + 0.05 * Math.sin(t * 7);
       for (let r = 1; r <= 7; r++) {
-        px(ctx, `rgba(255,205,100,${bGlow * (1 - r / 8)})`, lx + 1 - r, ly + 1 - r * 0.5, r * 2, r * 2);
+        px(
+          ctx,
+          `rgba(255,205,100,${bGlow * (1 - r / 8)})`,
+          lx + 1 - r,
+          ly + 1 - r * 0.5,
+          r * 2,
+          r * 2,
+        );
       }
       // Warm reflection on water ahead of bow
       for (let k = 0; k < 5; k++) {
@@ -884,9 +1030,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
 
   // Angler (seated, facing left or right with breathing, wind-blown scarf & dynamic posture)
   const pull =
-    st.phase === "reeling"
-      ? Math.round(Math.sin(t * 22) * 1.4) - (st.fishPulling ? 1 : 0)
-      : 0;
+    st.phase === "reeling" ? Math.round(Math.sin(t * 22) * 1.4) - (st.fishPulling ? 1 : 0) : 0;
   const breath = Math.sin(t * 2.2) > 0.3 ? -1 : 0;
   const lean = st.phase === "reeling" ? -facing : 0;
   px(ctx, "#2c5c6a", ax - 4 + lean, ay - 10 + breath, 9, 10 - breath); // coat
@@ -899,6 +1043,16 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
   px(ctx, "#e0a24a", hatBrimX, ay - 17 + breath, 10, 2);
   px(ctx, "#c8862f", hatCrownX, ay - 19 + breath, 6, 2);
   px(ctx, "#a2442f", hatBrimX, ay - 16 + breath, 10, 1);
+  // Hair, cheek, scarf collar and light on the coat.
+  px(ctx, "#603533", facing > 0 ? ax - 3 : ax + 1, ay - 15 + breath, 3, 3);
+  px(ctx, "#e78b64", ax + facing, ay - 12 + breath, 2);
+  px(ctx, "#ffc768", hatCrownX, ay - 19 + breath, 5);
+  px(ctx, "#ffda7c", hatBrimX, ay - 17 + breath, 9);
+  px(ctx, "#722f35", ax - 4, ay - 10 + breath, 9, 2);
+  px(ctx, "#f4643d", ax - 4, ay - 10 + breath, 8);
+  px(ctx, "#77a799", ax - 4, ay - 8 + breath, 1, 6);
+  px(ctx, "#1a3647", ax + facing, ay - 7 + breath, 1, 7);
+  px(ctx, "#ffa955", ax + facing, ay - 5 + breath);
   // Wind-blown red scarf tail behind angler
   const scarfWave = Math.round(Math.sin(t * 6) * 1.2);
   px(ctx, "#c94a38", facing > 0 ? ax - 6 : ax + 4, ay - 10 + breath, 3, 2);
@@ -945,6 +1099,16 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
   // Reel handle at grip
   px(ctx, "#e0a24a", facing > 0 ? handX + 1 : handX - 1, handY - 1, 2, 2);
 
+  ctx = lake;
+  ctx.save();
+  for (let r = 0; r < 32; r++) {
+    const shift = Math.round(Math.sin(t * 2.1 + r * 0.8) * (1 + r * 0.09) + hash(r) * 2 - 1);
+    ctx.globalAlpha = (0.46 - 0.012 * r) * (0.7 + hash(r) * 0.3);
+    ctx.drawImage(actor.canvas, 0, by + 7 - r, W, 1, shift, by + 8 + r, W, 1);
+  }
+  ctx.restore();
+  ctx.drawImage(actor.canvas, 0, 0);
+
   // "PERFECT CAST!" sparkle text above angler
   if ((st.perfectFlash ?? 0) > 0) {
     const py = ay - 26 - (1 - st.perfectFlash!) * 8;
@@ -977,14 +1141,24 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
       const prog = Math.max(0, Math.min(0.88, st.reelProgress ?? 0));
       const targetX = facing > 0 ? bx + 68 : bx - 8;
       const targetY = waterline + 2;
-      bxp = b.x + (targetX - b.x) * prog + Math.sin(t * (st.fishPulling ? 18 : 8)) * (st.fishPulling ? 5 : 2.5);
+      bxp =
+        b.x +
+        (targetX - b.x) * prog +
+        Math.sin(t * (st.fishPulling ? 18 : 8)) * (st.fishPulling ? 5 : 2.5);
       byp = b.y + (targetY - b.y) * prog + Math.cos(t * 14) * 1.5;
     }
 
     // Bobber reflection
     if (st.phase === "casting" && byp >= HORIZON - 2) {
       const fade = Math.max(0, Math.min(0.18, (byp - HORIZON + 5) * 0.025));
-      px(ctx, `rgba(242,220,166,${fade})`, bxp - 2 + Math.sin(t * 3) * 2, Math.min(H - 1, byp + 3), 2, 1);
+      px(
+        ctx,
+        `rgba(242,220,166,${fade})`,
+        bxp - 2 + Math.sin(t * 3) * 2,
+        Math.min(H - 1, byp + 3),
+        2,
+        1,
+      );
     } else if (st.phase === "waiting" || st.phase === "bite" || st.phase === "reeling") {
       px(ctx, "rgba(217,69,59,0.22)", bxp + Math.sin(t * 3) * 2, Math.min(H - 1, byp + 3), 2, 1);
     }
@@ -1147,7 +1321,8 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
       const travel = Math.max(0.18, (impactY - startY) / speed);
       const cycle = travel + 0.65;
       const age = (t + hash(i + 910) * cycle) % cycle;
-      const rawX = hash(i + 210) * W - t * (14 + 10 * rainAmt + hash(i + 410) * (18 + 10 * rainAmt));
+      const rawX =
+        hash(i + 210) * W - t * (14 + 10 * rainAmt + hash(i + 410) * (18 + 10 * rainAmt));
       const x0 = ((rawX % W) + W) % W;
       if (age < travel) {
         const y = startY + age * speed;
@@ -1184,6 +1359,94 @@ export function drawScene(ctx: CanvasRenderingContext2D, st: SceneState) {
       if (pulse > 0.1) {
         px(ctx, `rgba(255,230,120,${night * pulse * 0.3})`, fx - 1, fy - 1, 3, 3);
         px(ctx, `rgba(255,245,160,${night})`, fx, fy, 1, 1);
+      }
+    }
+  }
+}
+
+// Keep the fishing simulation in lake coordinates. Tall screens follow the cast
+// and extend the sky and lake instead of stretching the sprites.
+export function presentLake(
+  view: CanvasRenderingContext2D,
+  lake: HTMLCanvasElement,
+  st: SceneState,
+) {
+  const canvas = view.canvas;
+  const aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
+  const boat = st.boatX ?? 68;
+  const travel = st.phase === "casting" ? Math.sin((st.castT * Math.PI) / 2) : 1;
+  const target = boat + 30 + ((st.bobber?.x ?? boat + 30) - boat - 30) * travel;
+  const left = Math.min(boat, target) - 8,
+    right = Math.max(boat + 60, target) + 8;
+  const width = Math.min(W, Math.max(156, Math.ceil(right - left), Math.round(H * aspect)));
+  const height = Math.max(H, Math.round(width / Math.max(0.3, aspect)));
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+    view.imageSmoothingEnabled = false;
+  }
+  const origin = Math.max(0, Math.min(W - width, Math.round((left + right - width) / 2)));
+  const top = Math.round((height - H) * 0.54);
+  const d = dayInfo(st.t);
+  if (height > H) {
+    const sky = pick(SKY_TOP, d);
+    const grad = view.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, css(mix(sky, [3, 17, 43], 0.56)));
+    grad.addColorStop(top / height, css(sky));
+    grad.addColorStop((top + H) / height, css(pick(WATER_DEEP, d)));
+    grad.addColorStop(1, "#031321");
+    view.fillStyle = grad;
+    view.fillRect(0, 0, width, height);
+    for (let i = 0; i < 75; i++) {
+      px(
+        view,
+        "rgba(159,229,224,.13)",
+        hash(i) * width + Math.sin(st.t + i) * 4,
+        top + H + hash(i + 45) * (height - top - H),
+        3 + hash(i + 22) * 9,
+      );
+    }
+  }
+  view.drawImage(lake, -origin, top);
+  if (height > H) {
+    const sky = pick(SKY_TOP, d);
+    const water = pick(WATER_DEEP, d);
+    const blend = view.createLinearGradient(0, top, 0, top + H);
+    blend.addColorStop(0, css(sky));
+    blend.addColorStop(0.092, rgba(sky, 0));
+    blend.addColorStop(0.93, rgba(water, 0));
+    blend.addColorStop(1, css(water));
+    view.fillStyle = blend;
+    view.fillRect(0, top, width, H);
+    if (d.isNight)
+      for (let i = 0; i < 45; i++) {
+        px(
+          view,
+          rgba(
+            [255, 250, 221],
+            Math.sin((d.phase * Math.PI) / 2) ** 2 * (0.45 + 0.35 * Math.sin(st.t + i)),
+          ),
+          hash(i + 31) * width,
+          hash(i + 7) * top,
+        );
+      }
+  }
+  // Wind-blown reeds at the near bank.
+  for (const sign of [-1, 1]) {
+    for (let i = 0; i < 42; i++) {
+      const seed = i + sign * 110;
+      const x =
+        (sign === 1 ? 0 : width) + sign * (hash(seed) * width * 0.18 - 4) - (boat - 68) * 0.04;
+      const h = Math.floor(
+        (9 + hash(seed + 91) * 44) * Math.max(0.1, 1 - Math.min(x, width - x) / (width * 0.2)),
+      );
+      const tip = x + Math.sin(st.t * 0.85 + i) * 2 + hash(seed + 3) * 14 - 7;
+      const c = i < 22 ? "#123737" : "#051e28";
+      line(view, c, x, height, tip, height - h);
+      line(view, c, x + 1, height, tip, height - h * 0.72);
+      if (i % 6 === 0) {
+        px(view, "#412a28", tip - 1, height - h - 5, 3, 7);
+        px(view, d.isNight ? "#725149" : "#d48545", tip, height - h - 5, 1, 4);
       }
     }
   }

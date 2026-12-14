@@ -1,5 +1,27 @@
+import {
+  Maximize,
+  Minimize,
+  Play,
+  Waves,
+  Settings,
+  Pause,
+  Moon,
+  BookOpen,
+  Store,
+  Fish,
+} from "lucide-react";
+import { createLakeShader } from "./lakeShader";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { drawScene, dayInfo, W, H, HORIZON, type SceneState, type SubFish } from "./scene";
+import {
+  drawScene,
+  presentLake,
+  dayInfo,
+  W,
+  H,
+  HORIZON,
+  type SceneState,
+  type SubFish,
+} from "./scene";
 import {
   SPECIES,
   RARITY_COLOR,
@@ -40,7 +62,7 @@ const RAIN_FADE_OUT = 14;
 
 /** Bobber landing point; `facing` (1 = right, -1 = left) decides which side of the boat we cast to. */
 function castTarget(boatX: number, power: number, facing: number) {
-  const y = HORIZON + 8 + Math.random() * (H - HORIZON - 24);
+  const y = HORIZON + 8 + Math.random() * 34;
   const rawX = facing < 0 ? boatX + 8 - power * 145 : boatX + 52 + power * 145;
   return { x: Math.max(48, Math.min(W - 10, rawX)), y };
 }
@@ -50,7 +72,8 @@ function lookAheadX(boatX: number, facing: number) {
   return Math.max(48, Math.min(W - 10, facing < 0 ? boatX - 35 : boatX + 95));
 }
 
-type Phase = "idle" | "charging" | "casting" | "waiting" | "bite" | "reeling" | "caught" | "escaped";
+type Phase =
+  "idle" | "charging" | "casting" | "waiting" | "bite" | "reeling" | "caught" | "escaped";
 type Panel = null | "shop" | "journal" | "aquarium" | "settings" | "pause" | "confirm";
 type ShopTab = "bag" | "gear" | "bait";
 
@@ -134,6 +157,16 @@ const WEATHER_INFO: Record<WeatherKind, { label: string; icon: string; bonus: st
 };
 
 export function Game() {
+  const [fullscreen, setFullscreen] = useState(false);
+  useEffect(() => {
+    const sync = () => setFullscreen(!!document.fullscreenElement);
+    document.addEventListener("fullscreenchange", sync);
+    const lakeAudio = audio.current;
+    return () => {
+      document.removeEventListener("fullscreenchange", sync);
+      lakeAudio.dispose();
+    };
+  }, []);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const markerRef = useRef<HTMLDivElement>(null);
   const zoneRef = useRef<HTMLDivElement>(null);
@@ -165,13 +198,19 @@ export function Game() {
   const [sonarInfo, setSonarInfo] = useState({ zoneName: "Sunlit Shallows", depth: 2.4 });
   const [idleActive, setIdleActive] = useState(false);
   const [idleNotice, setIdleNotice] = useState(false);
-  const [soundSettings, setSoundSettings] = useState<{ ambience: number; effects: number }>(() => {
-    if (typeof window === "undefined") return { ambience: 100, effects: 80 };
+  const [soundSettings, setSoundSettings] = useState<{
+    ambience: number;
+    effects: number;
+    music: number;
+  }>(() => {
+    if (typeof window === "undefined") return { ambience: 100, effects: 80, music: 45 };
     try {
       const raw = localStorage.getItem("tidebound-audio-v1");
-      return raw ? { ambience: 100, effects: 80, ...JSON.parse(raw) } : { ambience: 100, effects: 80 };
+      return raw
+        ? { ambience: 100, effects: 80, music: 45, ...JSON.parse(raw) }
+        : { ambience: 100, effects: 80, music: 45 };
     } catch {
-      return { ambience: 100, effects: 80 };
+      return { ambience: 100, effects: 80, music: 45 };
     }
   });
 
@@ -190,7 +229,7 @@ export function Game() {
   }, []);
 
   const g = useRef<G>({
-    t: 60,
+    t: 86,
     phase: "idle",
     power: 0,
     bobber: null,
@@ -295,7 +334,11 @@ export function Game() {
   }, [save, loaded]);
 
   useEffect(() => {
-    audio.current.setVolumes(soundSettings.ambience / 100, soundSettings.effects / 100);
+    audio.current.setVolumes(
+      soundSettings.ambience / 100,
+      soundSettings.effects / 100,
+      soundSettings.music / 100,
+    );
     localStorage.setItem("tidebound-audio-v1", JSON.stringify(soundSettings));
   }, [soundSettings]);
 
@@ -341,7 +384,9 @@ export function Game() {
     const night = dayInfo(G.t).isNight;
     const castX = G.bobber?.x ?? lookAheadX(G.boatX, G.facing);
     const castZone = getZoneAtX(castX).id;
-    const activeBaitDef = s.activeBait ? BAITS.find((b) => b.id === s.activeBait && (s.baits[b.id] ?? 0) > 0) : null;
+    const activeBaitDef = s.activeBait
+      ? BAITS.find((b) => b.id === s.activeBait && (s.baits[b.id] ?? 0) > 0)
+      : null;
     const rareMult =
       (1 + s.lure * 0.55) *
       (activeBaitDef?.rareMult ?? 1) *
@@ -355,7 +400,11 @@ export function Game() {
       if (f.rare) w *= rareMult;
       if (f.night) w *= night || G.weather === "biolume" ? 3.8 : 0.15;
       if (f.rain) w *= G.weather === "rain" || G.weather === "storm" ? 2.8 : 0.65;
-      if (f.fog) w *= G.weather === "rain" || G.weather === "storm" || G.weather === "fog" || night ? 2.8 : 0.65;
+      if (f.fog)
+        w *=
+          G.weather === "rain" || G.weather === "storm" || G.weather === "fog" || night
+            ? 2.8
+            : 0.65;
       return w;
     });
 
@@ -370,7 +419,9 @@ export function Game() {
   const rollMutation = useCallback((): MutationId => {
     const s = saveRef.current;
     const G = g.current;
-    const activeBaitDef = s.activeBait ? BAITS.find((b) => b.id === s.activeBait && (s.baits[b.id] ?? 0) > 0) : null;
+    const activeBaitDef = s.activeBait
+      ? BAITS.find((b) => b.id === s.activeBait && (s.baits[b.id] ?? 0) > 0)
+      : null;
     let mutChance = 0.08 + s.lure * 0.035 + Math.min(0.1, s.streak * 0.015);
     if (G.perfectCast) mutChance += 0.06;
     if (G.weather === "rain" || G.weather === "storm" || G.weather === "fog") mutChance *= 1.65;
@@ -383,7 +434,8 @@ export function Game() {
     const weights = pool.map((k) => {
       let w = MUTATIONS[k].odds;
       if (k === "luminescent" && (G.weather === "biolume" || dayInfo(G.t).isNight)) w *= 2.2;
-      if (k === "shadow" && (G.weather === "rain" || G.weather === "storm" || G.weather === "fog")) w *= 2.2;
+      if (k === "shadow" && (G.weather === "rain" || G.weather === "storm" || G.weather === "fog"))
+        w *= 2.2;
       if (k === "celestial" && G.perfectCast) w *= 2.0;
       return w;
     });
@@ -414,7 +466,9 @@ export function Game() {
 
     // Roll for Sunken Treasure Chest (higher in deep water & on Perfect Cast)
     const castZone = getZoneAtX(G.bobber?.x ?? lookAheadX(G.boatX, G.facing)).id;
-    const chestChance = (castZone === "abyss" ? 0.16 : castZone === "timber" ? 0.1 : 0.05) + (G.perfectCast ? 0.06 : 0);
+    const chestChance =
+      (castZone === "abyss" ? 0.16 : castZone === "timber" ? 0.1 : 0.05) +
+      (G.perfectCast ? 0.06 : 0);
     const hasChest = !idleMode.current && Math.random() < chestChance;
     const chestCoins = hasChest ? 25 + Math.floor(Math.random() * 65) + s0.level * 8 : 0;
 
@@ -458,7 +512,8 @@ export function Game() {
       const prevJ = s.journal[f.id];
       if (!prevJ) window.setTimeout(() => flash(`✨ New species discovered: ${f.name}!`), 200);
       const prevMuts = prevJ?.mutations ?? [];
-      const nextMuts = mutation !== "none" && !prevMuts.includes(mutation) ? [...prevMuts, mutation] : prevMuts;
+      const nextMuts =
+        mutation !== "none" && !prevMuts.includes(mutation) ? [...prevMuts, mutation] : prevMuts;
 
       s.journal = {
         ...s.journal,
@@ -491,7 +546,12 @@ export function Game() {
 
     if (idleMode.current) idleRecastAt.current = performance.now() + 4500;
     setPhase("caught");
-    if (f.rarity === "Epic" || f.rarity === "Legendary" || f.rarity === "Mythic" || mutation !== "none") {
+    if (
+      f.rarity === "Epic" ||
+      f.rarity === "Legendary" ||
+      f.rarity === "Mythic" ||
+      mutation !== "none"
+    ) {
       audio.current.play("fanfare");
     } else {
       audio.current.play("catch");
@@ -605,7 +665,17 @@ export function Game() {
     const down = (e: KeyboardEvent) => {
       if (
         startedRef.current &&
-        ["Space", "KeyS", "KeyJ", "KeyA", "KeyD", "KeyW", "ArrowLeft", "ArrowRight", "Escape"].includes(e.code)
+        [
+          "Space",
+          "KeyS",
+          "KeyJ",
+          "KeyA",
+          "KeyD",
+          "KeyW",
+          "ArrowLeft",
+          "ArrowRight",
+          "Escape",
+        ].includes(e.code)
       ) {
         lastActivity.current = Date.now();
         tabHidden.current = false;
@@ -613,6 +683,7 @@ export function Game() {
       }
       if (!startedRef.current) return;
 
+      if (panelRef.current && !["Escape", "KeyJ", "KeyS", "KeyT"].includes(e.code)) return;
       if (e.code === "Space" || e.code === "Enter") {
         e.preventDefault();
         if (!e.repeat) actionDown();
@@ -695,8 +766,14 @@ export function Game() {
 
   // Main 60FPS Game Loop + Background Tab Ticker (keeps simulation & idle fishing running when tab is hidden)
   useEffect(() => {
-    const ctx = canvasRef.current?.getContext("2d");
-    if (!ctx) return;
+    const view = canvasRef.current?.getContext("2d");
+    const lake = document.createElement("canvas");
+    lake.width = W;
+    lake.height = H;
+    const ctx = lake.getContext("2d");
+    const actor = (lake.cloneNode() as HTMLCanvasElement).getContext("2d");
+    if (!ctx || !view || !actor) return;
+    const shader = createLakeShader();
     ctx.imageSmoothingEnabled = false;
     let raf = 0,
       bgTimer = 0,
@@ -707,7 +784,12 @@ export function Game() {
       const G = g.current;
       const paused = panelRef.current !== null;
 
-      if (startedRef.current && !paused && Date.now() - lastActivity.current >= 21000 && !idleMode.current) {
+      if (
+        startedRef.current &&
+        !paused &&
+        Date.now() - lastActivity.current >= 21000 &&
+        !idleMode.current
+      ) {
         setIdleState(true, true);
         window.setTimeout(() => setIdleNotice(false), 3000);
       }
@@ -773,7 +855,8 @@ export function Game() {
         if (startedRef.current) {
           // Rain intensity eases toward its target: drizzle -> shower on the way in, taper on the way out
           if (G.rain < G.rainTarget) G.rain = Math.min(G.rainTarget, G.rain + dt / RAIN_FADE_IN);
-          else if (G.rain > G.rainTarget) G.rain = Math.max(G.rainTarget, G.rain - dt / RAIN_FADE_OUT);
+          else if (G.rain > G.rainTarget)
+            G.rain = Math.max(G.rainTarget, G.rain - dt / RAIN_FADE_OUT);
 
           if (G.rain > 0.02) {
             G.nextRainDropAt -= dt;
@@ -801,17 +884,15 @@ export function Game() {
               const nightNow = dayInfo(G.t).isNight;
               const roll = Math.random();
               const nextW: WeatherKind =
-                nightNow && roll < 0.35
-                  ? "biolume"
-                  : roll < 0.72
-                    ? "rain"
-                    : "storm";
+                nightNow && roll < 0.35 ? "biolume" : roll < 0.72 ? "rain" : "storm";
               G.weather = nextW;
               G.weatherLeft = 55 + Math.random() * 45;
               const isR = nextW === "rain" || nextW === "storm";
               G.rainTarget = isR ? 1 : 0;
               setWeatherState(nextW);
-              flash(`${WEATHER_INFO[nextW].icon} ${WEATHER_INFO[nextW].label}: ${WEATHER_INFO[nextW].bonus}`);
+              flash(
+                `${WEATHER_INFO[nextW].icon} ${WEATHER_INFO[nextW].label}: ${WEATHER_INFO[nextW].bonus}`,
+              );
             }
           }
 
@@ -829,7 +910,7 @@ export function Game() {
             G.fishX = Math.random() < 0.38 ? 68 + Math.random() * 66 : 135 + Math.random() * 160;
             G.fishY = HORIZON + 5 + Math.random() * 20;
             G.nextFishAt = G.rain > 0.3 ? 14 + Math.random() * 18 : 30 + Math.random() * 38;
-            window.setTimeout(() => audio.current.play("jump"), 1050);
+            window.setTimeout(() => startedRef.current && audio.current.play("jump"), 1050);
           }
           G.nextSplashAt -= dt;
           if (G.nextSplashAt <= 0) {
@@ -854,7 +935,8 @@ export function Game() {
                 G.birdDir = Math.random() < 0.5 ? -1 : 1;
                 G.birdY = 15 + Math.random() * 32;
               }
-              G.nextBirdAt = nowNight || G.rain >= 0.15 ? 10 + Math.random() * 12 : 24 + Math.random() * 38;
+              G.nextBirdAt =
+                nowNight || G.rain >= 0.15 ? 10 + Math.random() * 12 : 24 + Math.random() * 38;
             }
           }
           if (G.meteorT >= 0) {
@@ -902,7 +984,9 @@ export function Game() {
               (G.perfectCast ? 1.25 : 1) *
               (1 + s.lure * 0.08) *
               (activeBaitDef?.biteSpeed ?? 1);
-            const baseWait = idleMode.current ? 8 + Math.random() * 6 : (4.8 + Math.random() * 5.2) / speedMult;
+            const baseWait = idleMode.current
+              ? 8 + Math.random() * 6
+              : (4.8 + Math.random() * 5.2) / speedMult;
             G.waitLeft = Math.max(1.8, baseWait);
             G.nibblesLeft = 1 + Math.floor(Math.random() * 2);
             G.nextNibbleAt = G.waitLeft * 0.42;
@@ -956,7 +1040,10 @@ export function Game() {
               G.fishTarget = 0.15 + Math.random() * 0.65;
               G.fishDecisionT = 0.8 + Math.random() * 0.8;
             } else {
-              G.fishTarget = Math.max(0.08, Math.min(0.92, G.marker + (Math.random() - 0.48) * 0.55));
+              G.fishTarget = Math.max(
+                0.08,
+                Math.min(0.92, G.marker + (Math.random() - 0.48) * 0.55),
+              );
               G.fishDecisionT = 0.6 + Math.random() * 0.6;
             }
           }
@@ -998,13 +1085,19 @@ export function Game() {
           if (zoneRef.current) {
             zoneRef.current.style.left = `${(G.zoneC - G.zoneW / 2) * 100}%`;
             zoneRef.current.style.width = `${G.zoneW * 100}%`;
-            zoneRef.current.style.background = inZone ? "var(--tb-green)" : "oklch(0.72 0.17 145 / 0.45)";
+            zoneRef.current.style.background = inZone
+              ? "var(--tb-green)"
+              : "oklch(0.72 0.17 145 / 0.45)";
           }
           if (progressRef.current) progressRef.current.style.width = `${G.reelProgress * 100}%`;
           if (tensionRef.current) {
             tensionRef.current.style.width = `${G.tension * 100}%`;
             tensionRef.current.style.background =
-              G.tension > 0.75 ? "var(--tb-red)" : G.tension > 0.45 ? "var(--tb-amber)" : "var(--tb-teal)";
+              G.tension > 0.75
+                ? "var(--tb-red)"
+                : G.tension > 0.45
+                  ? "var(--tb-amber)"
+                  : "var(--tb-teal)";
           }
 
           // Win or Escape check
@@ -1015,7 +1108,9 @@ export function Game() {
             G.isHoldingReel = false;
             setSave((prev) => ({ ...prev, streak: 0 }));
             audio.current.play("snap");
-            flash(G.tension >= 1 ? "💥 Line snapped under high tension!" : "The fish threw the hook…");
+            flash(
+              G.tension >= 1 ? "💥 Line snapped under high tension!" : "The fish threw the hook…",
+            );
             setPhase("escaped");
           }
         }
@@ -1052,7 +1147,8 @@ export function Game() {
         }
       } else {
         stepSimulation(Math.min(0.05, rawDt));
-        drawScene(ctx, g.current);
+        drawScene(ctx, g.current, actor, shader);
+        presentLake(view, lake, g.current);
       }
     };
 
@@ -1070,6 +1166,7 @@ export function Game() {
 
     return () => {
       cancelAnimationFrame(raf);
+      shader?.dispose();
       window.clearInterval(bgTimer);
     };
   }, [finishCatch, flash, pickFish, reset, setIdleState, setPhase]);
@@ -1082,7 +1179,11 @@ export function Game() {
       const total = sold.reduce((a, b) => a + b.value, 0);
       audio.current.play("coin");
       flash(`Sold ${sold.length} fish for ${total}¢`);
-      let s = { ...s0, coins: s0.coins + total, bag: s0.bag.filter((b) => !sold.some((x) => x.uid === b.uid)) };
+      let s = {
+        ...s0,
+        coins: s0.coins + total,
+        bag: s0.bag.filter((b) => !sold.some((x) => x.uid === b.uid)),
+      };
       s = advanceQuest(s, "sell", { n: sold.length });
       return s;
     });
@@ -1191,16 +1292,33 @@ export function Game() {
 
   return (
     <div className="tb-root">
-      <a
-        href="https://www.youtube.com/@tricq69"
-        target="_blank"
-        rel="noopener noreferrer"
-        className="tb-credit"
-      >
-        Made By TricQ
-      </a>
-
+      {!started && (
+        <a
+          href="https://www.youtube.com/@tricq69"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="tb-credit"
+        >
+          Made By TricQ
+        </a>
+      )}
       <div className="tb-stage">
+        {!panel && phase !== "caught" && (
+          <button
+            className="tb-full"
+            aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"}
+            onClick={async () => {
+              try {
+                if (document.fullscreenElement) await document.exitFullscreen();
+                else await document.documentElement.requestFullscreen();
+              } catch {
+                flash("Fullscreen unavailable in this browser");
+              }
+            }}
+          >
+            {fullscreen ? <Minimize size={20} /> : <Maximize size={20} />}
+          </button>
+        )}
         <canvas
           ref={canvasRef}
           width={W}
@@ -1244,7 +1362,10 @@ export function Game() {
               <b>{sonarInfo.depth}m</b>
             </div>
             {save.streak >= 2 && (
-              <div className="tb-chip tb-streak-chip" title={`+${Math.min(100, save.streak * 8)}% Value & XP`}>
+              <div
+                className="tb-chip tb-streak-chip"
+                title={`+${Math.min(100, save.streak * 8)}% Value & XP`}
+              >
                 🔥 x{save.streak}
               </div>
             )}
@@ -1277,30 +1398,44 @@ export function Game() {
                 }}
                 title="Toggle Idle Auto-Fishing (mutes audio automatically)"
               >
-                {idleActive ? "💤 Idle ON" : "💤 Idle"}
+                <Moon size={15} />
+                {idleActive ? "Idle ON" : "Idle"}
               </button>
               <button className="tb-btn tb-btn-sm" onClick={() => setPanel("shop")}>
+                <Store size={16} />
                 Dock <kbd>S</kbd>
               </button>
               <button className="tb-btn tb-btn-sm" onClick={() => setPanel("journal")}>
+                <BookOpen size={16} />
                 Journal <kbd>J</kbd>
               </button>
               <button className="tb-btn tb-btn-sm" onClick={() => setPanel("aquarium")}>
+                <Fish size={16} />
                 Tank ({save.aquarium.length}) <kbd>T</kbd>
               </button>
-              <button className="tb-btn tb-btn-sm" onClick={() => setPanel("settings")} aria-label="Settings">
-                ⚙
+              <button
+                className="tb-btn tb-btn-sm"
+                onClick={() => setPanel("settings")}
+                aria-label="Settings"
+              >
+                <Settings size={17} />
               </button>
-              <button className="tb-btn tb-btn-sm" onClick={() => setPanel("pause")} aria-label="Pause">
-                II
+              <button
+                className="tb-btn tb-btn-sm"
+                onClick={() => setPanel("pause")}
+                aria-label="Pause"
+              >
+                <Pause size={17} />
               </button>
             </div>
-          </div>
-        )}
-
-        {started && quest && (
-          <div className="tb-quest">
-            <b>Quest</b> {quest.text} <span>{save.questProg}/{quest.goal}</span>
+            {quest && (
+              <div className="tb-quest">
+                <b>Quest</b> {quest.text}{" "}
+                <span>
+                  {save.questProg}/{quest.goal}
+                </span>
+              </div>
+            )}
           </div>
         )}
 
@@ -1356,9 +1491,16 @@ export function Game() {
           </div>
         )}
 
-        {started && showHints && !panel && phase !== "caught" && phase !== "charging" && phase !== "reeling" && (
-          <div className={`tb-hint ${phase === "bite" ? "tb-hint-alert" : ""}`}>{hint[phase]}</div>
-        )}
+        {started &&
+          showHints &&
+          !panel &&
+          phase !== "caught" &&
+          phase !== "charging" &&
+          phase !== "reeling" && (
+            <div className={`tb-hint tb-hint-${phase} ${phase === "bite" ? "tb-hint-alert" : ""}`}>
+              {hint[phase]}
+            </div>
+          )}
 
         {toast && <div className="tb-toast">{toast}</div>}
 
@@ -1428,34 +1570,24 @@ export function Game() {
 
         {!started && (
           <div className="tb-overlay tb-title-screen">
-            <div className="tb-panel tb-start">
-              <p className="tb-eyebrow">~ realistic pixel lake &amp; deep trench ~</p>
+            <div className="tb-start">
+              <Waves className="tb-mark" strokeWidth={2.5} />
               <h1>TIDEBOUND</h1>
-              <p className="tb-sub">Little Fishing Days · Deluxe Edition</p>
-              <button
-                className="tb-btn tb-btn-primary tb-btn-lg"
-                onClick={() => {
-                  audio.current.start();
-                  lastActivity.current = Date.now();
-                  setIdleState(false);
-                  setStarted(true);
-                }}
-                disabled={!loaded}
-              >
-                {save.totalCaught > 0 ? "Continue" : "Set Sail"}
-              </button>
-              <div className="tb-controls">
-                <div>
-                  <kbd>Space</kbd> Cast &amp; Reel · <kbd>A</kbd>/<kbd>D</kbd> Row Boat · <kbd>W</kbd> Jig Bait
-                </div>
-                <div>
-                  <kbd>S</kbd> Dock Shop · <kbd>J</kbd> Journal · <kbd>T</kbd> Aquarium · <kbd>Esc</kbd> Pause
-                </div>
-                <div className="tb-muted">
-                  Explore 4 depth zones, hook rare Mutations, and fill your Aquarium!
-                </div>
-              </div>
+              <p className="tb-sub">Little Fishing Days</p>
             </div>
+            <button
+              className="tb-btn tb-btn-primary tb-btn-lg tb-sail"
+              onClick={() => {
+                audio.current.start();
+                lastActivity.current = Date.now();
+                setIdleState(false);
+                setStarted(true);
+              }}
+              disabled={!loaded}
+            >
+              <Play size={20} fill="currentColor" />{" "}
+              {save.totalCaught > 0 ? "Continue" : "Set Sail"}
+            </button>
           </div>
         )}
 
@@ -1473,6 +1605,20 @@ export function Game() {
                   <div className="tb-sound-settings">
                     <label>
                       <span>
+                        Music <b>{soundSettings.music}%</b>
+                      </span>
+                      <input
+                        type="range"
+                        min="0"
+                        max="100"
+                        value={soundSettings.music}
+                        onChange={(e) =>
+                          setSoundSettings((v) => ({ ...v, music: Number(e.target.value) }))
+                        }
+                      />
+                    </label>
+                    <label>
+                      <span>
                         Ambience <b>{soundSettings.ambience}%</b>
                       </span>
                       <input
@@ -1481,10 +1627,12 @@ export function Game() {
                         max="100"
                         value={soundSettings.ambience}
                         onChange={(e) =>
-                          setSoundSettings((v: { ambience: number; effects: number }) => ({
-                            ...v,
-                            ambience: Number(e.target.value),
-                          }))
+                          setSoundSettings(
+                            (v: { ambience: number; effects: number; music: number }) => ({
+                              ...v,
+                              ambience: Number(e.target.value),
+                            }),
+                          )
                         }
                       />
                     </label>
@@ -1498,16 +1646,19 @@ export function Game() {
                         max="100"
                         value={soundSettings.effects}
                         onChange={(e) =>
-                          setSoundSettings((v: { ambience: number; effects: number }) => ({
-                            ...v,
-                            effects: Number(e.target.value),
-                          }))
+                          setSoundSettings(
+                            (v: { ambience: number; effects: number; music: number }) => ({
+                              ...v,
+                              effects: Number(e.target.value),
+                            }),
+                          )
                         }
                       />
                     </label>
                   </div>
                   <p className="tb-muted">
-                    Procedural lake water, birds, crickets, mechanical reel clicks, and drag acoustics.
+                    Procedural lake water, birds, crickets, mechanical reel clicks, and drag
+                    acoustics.
                   </p>
                 </>
               )}
@@ -1515,6 +1666,10 @@ export function Game() {
               {panel === "pause" && (
                 <>
                   <h2>Paused</h2>
+                  <p className="tb-muted">
+                    Hold Space to cast, release to throw. Press Space on a strike, then hold or
+                    release to track the fish. Row with A/D and jig with W.
+                  </p>
                   <div className="tb-col">
                     <button className="tb-btn tb-btn-primary" onClick={() => setPanel(null)}>
                       Resume
@@ -1531,6 +1686,8 @@ export function Game() {
                       className="tb-btn"
                       onClick={() => {
                         setPanel(null);
+                        reset();
+                        audio.current.dispose();
                         setStarted(false);
                         setIdleState(false);
                       }}
@@ -1542,8 +1699,8 @@ export function Game() {
                     </button>
                   </div>
                   <p className="tb-muted">
-                    Caught {save.totalCaught} fish · Best Streak 🔥 x{save.bestStreak} · Perfect Casts ⚡{" "}
-                    {save.perfectCasts}
+                    Caught {save.totalCaught} fish · Best Streak 🔥 x{save.bestStreak} · Perfect
+                    Casts ⚡ {save.perfectCasts}
                   </p>
                 </>
               )}
@@ -1552,7 +1709,8 @@ export function Game() {
                 <>
                   <h2>Reset all progress?</h2>
                   <p className="tb-muted">
-                    Coins, fish, upgrades, aquarium, quests and journal will be erased. This cannot be undone.
+                    Coins, fish, upgrades, aquarium, quests and journal will be erased. This cannot
+                    be undone.
                   </p>
                   <div className="tb-row">
                     <button className="tb-btn" onClick={() => setPanel("pause")}>
@@ -1598,7 +1756,8 @@ export function Game() {
                   {shopTab === "bag" && (
                     <>
                       <p className="tb-muted" style={{ margin: "6px 0" }}>
-                        Click a fish to sell it, 🔒 lock prized catches, or 🐠 send to your Aquarium.
+                        Click a fish to sell it, 🔒 lock prized catches, or 🐠 send to your
+                        Aquarium.
                       </p>
                       {save.bag.length === 0 ? (
                         <p className="tb-muted">Your creel is empty. Cast a line into the lake!</p>
@@ -1609,7 +1768,10 @@ export function Game() {
                               const sp = SPECIES.find((s) => s.id === b.id) ?? SPECIES[0]!;
                               const mut = b.mutation ? MUTATIONS[b.mutation] : MUTATIONS.none;
                               return (
-                                <div key={b.uid} className={`tb-bag-item ${b.locked ? "tb-bag-locked" : ""}`}>
+                                <div
+                                  key={b.uid}
+                                  className={`tb-bag-item ${b.locked ? "tb-bag-locked" : ""}`}
+                                >
                                   <button
                                     className="tb-bag-sell-area"
                                     onClick={() => !b.locked && sell([b.uid])}
@@ -1662,14 +1824,18 @@ export function Game() {
                   {shopTab === "gear" && (
                     <>
                       <h3>
-                        Masterwork Upgrades <span className="tb-muted">· Balance: {save.coins}¢</span>
+                        Masterwork Upgrades{" "}
+                        <span className="tb-muted">· Balance: {save.coins}¢</span>
                       </h3>
                       <div className="tb-upgrades">
                         {(["rod", "lure", "boat"] as const).map((k) => {
                           const lvl = save[k];
-                          const names = k === "rod" ? ROD_NAMES : k === "lure" ? LURE_NAMES : BOAT_NAMES;
-                          const descs = k === "rod" ? ROD_DESCS : k === "lure" ? LURE_DESCS : BOAT_DESCS;
-                          const prices = k === "rod" ? ROD_PRICES : k === "lure" ? LURE_PRICES : BOAT_PRICES;
+                          const names =
+                            k === "rod" ? ROD_NAMES : k === "lure" ? LURE_NAMES : BOAT_NAMES;
+                          const descs =
+                            k === "rod" ? ROD_DESCS : k === "lure" ? LURE_DESCS : BOAT_DESCS;
+                          const prices =
+                            k === "rod" ? ROD_PRICES : k === "lure" ? LURE_PRICES : BOAT_PRICES;
                           const price = prices[lvl];
                           return (
                             <div key={k} className="tb-upgrade">
@@ -1699,7 +1865,8 @@ export function Game() {
                   {shopTab === "bait" && (
                     <>
                       <h3>
-                        Angler's Bait Shop <span className="tb-muted">· Balance: {save.coins}¢</span>
+                        Angler's Bait Shop{" "}
+                        <span className="tb-muted">· Balance: {save.coins}¢</span>
                       </h3>
                       <div className="tb-upgrades">
                         {BAITS.map((b) => {
@@ -1754,12 +1921,14 @@ export function Game() {
                     </button>
                   </div>
                   <p className="tb-muted">
-                    Showcase your rarest &amp; mutated catches! Visitors tip coins every 45s based on tank value.
+                    Showcase your rarest &amp; mutated catches! Visitors tip coins every 45s based
+                    on tank value.
                   </p>
                   <div className="tb-aquarium-tank">
                     {save.aquarium.length === 0 ? (
                       <div className="tb-aquarium-empty">
-                        No fish in tank yet. Send prized catches here from your Catch Modal or Dock Bag!
+                        No fish in tank yet. Send prized catches here from your Catch Modal or Dock
+                        Bag!
                       </div>
                     ) : (
                       save.aquarium.map((f, idx) => {
@@ -1799,13 +1968,18 @@ export function Game() {
                     </button>
                   </div>
                   <p className="tb-muted">
-                    Discovered {Object.keys(save.journal).length}/{SPECIES.length} Species · Explore all 4 lake zones!
+                    Discovered {Object.keys(save.journal).length}/{SPECIES.length} Species · Explore
+                    all 4 lake zones!
                   </p>
                   <div className="tb-journal">
                     {SPECIES.map((sp) => {
                       const j = save.journal[sp.id];
                       const zoneNames = sp.zones
-                        .map((zid) => DEPTH_ZONES.find((z) => z.id === zid)?.name.split(" ").pop())
+                        .map((zid) =>
+                          DEPTH_ZONES.find((z) => z.id === zid)
+                            ?.name.split(" ")
+                            .pop(),
+                        )
                         .join(", ");
                       return (
                         <div key={sp.id} className="tb-entry">
@@ -1847,7 +2021,7 @@ export function Game() {
         )}
       </div>
 
-      {started && (
+      {started && !panel && phase !== "caught" && (
         <div className="tb-controls-bar">
           {phase === "idle" && (
             <div className="tb-nav-btns">
@@ -1856,6 +2030,9 @@ export function Game() {
                 onPointerDown={() => {
                   g.current.facing = -1;
                   g.current.moveDir = -1;
+                }}
+                onPointerCancel={() => {
+                  g.current.moveDir = 0;
                 }}
                 onPointerUp={() => {
                   g.current.moveDir = 0;
@@ -1873,6 +2050,9 @@ export function Game() {
                   g.current.facing = 1;
                   g.current.moveDir = 1;
                 }}
+                onPointerCancel={() => {
+                  g.current.moveDir = 0;
+                }}
                 onPointerUp={() => {
                   g.current.moveDir = 0;
                 }}
@@ -1887,7 +2067,11 @@ export function Game() {
           )}
 
           {phase === "waiting" && (
-            <button className="tb-btn tb-nav-btn" onClick={jigLure} title="Twitch bait to attract nearby fish (W)">
+            <button
+              className="tb-btn tb-nav-btn"
+              onClick={jigLure}
+              title="Twitch bait to attract nearby fish (W)"
+            >
               〰 JIG BAIT
             </button>
           )}
@@ -1915,8 +2099,10 @@ export function Game() {
 
           <div className="tb-gear tb-muted">
             {ROD_NAMES[save.rod]} · {LURE_NAMES[save.lure]} · {BOAT_NAMES[save.boat]}
-            {activeBaitDef && activeBaitCount > 0 ? ` · ${activeBaitDef.icon} ${activeBaitCount}` : ""} · Bag{" "}
-            {save.bag.length}
+            {activeBaitDef && activeBaitCount > 0
+              ? ` · ${activeBaitDef.icon} ${activeBaitCount}`
+              : ""}{" "}
+            · Bag {save.bag.length}
           </div>
         </div>
       )}

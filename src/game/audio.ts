@@ -16,7 +16,11 @@ export type SoundKind =
   | "coin";
 
 /** Generate warm -3dB/octave pink noise using Paul Kellet's filter so water and rain never sound like harsh static. */
-function fillPinkNoise(data: Float32Array, modFn?: (t: number, i: number) => number, sampleRate = 44100) {
+function fillPinkNoise(
+  data: Float32Array,
+  modFn?: (t: number, i: number) => number,
+  sampleRate = 44100,
+) {
   let b0 = 0,
     b1 = 0,
     b2 = 0,
@@ -28,10 +32,10 @@ function fillPinkNoise(data: Float32Array, modFn?: (t: number, i: number) => num
     const white = Math.random() * 2 - 1;
     b0 = 0.99886 * b0 + white * 0.0555179;
     b1 = 0.99332 * b1 + white * 0.0750759;
-    b2 = 0.96900 * b2 + white * 0.1538520;
-    b3 = 0.86650 * b3 + white * 0.3104856;
-    b4 = 0.55000 * b4 + white * 0.5329522;
-    b5 = -0.7616 * b5 - white * 0.0168980;
+    b2 = 0.969 * b2 + white * 0.153852;
+    b3 = 0.8665 * b3 + white * 0.3104856;
+    b4 = 0.55 * b4 + white * 0.5329522;
+    b5 = -0.7616 * b5 - white * 0.016898;
     const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
     b6 = white * 0.115926;
     const env = modFn ? modFn(i / sampleRate, i) : 1;
@@ -54,6 +58,54 @@ export class LakeAudio {
   private rainLowpass: BiquadFilterNode | null = null;
   private lastTickAt = 0;
 
+  private wildlifeTimer = 0;
+  private musicTimer = 0;
+  private music: GainNode | null = null;
+  private musicVolume = 0.45;
+  private phrase = 0;
+
+  dispose() {
+    window.clearInterval(this.wildlifeTimer);
+    window.clearInterval(this.musicTimer);
+    void this.ctx?.close();
+    this.ctx = this.master = this.ambience = this.effects = this.music = null;
+    this.rainSource = this.rainGain = this.rainLowpass = null;
+    this.lastTickAt = 0;
+  }
+
+  // Sparse plucked chords with a softer lower register after sunset.
+  private playPhrase() {
+    const ctx = this.ctx,
+      out = this.music;
+    if (!ctx || !out || this.muted) return;
+    const chords = [
+      [50, 57, 64, 66, 69],
+      [47, 54, 62, 66, 69],
+      [43, 50, 59, 62, 69],
+      [45, 52, 59, 64, 69],
+    ];
+    const chord = chords[this.phrase++ % chords.length]!;
+    [0, 1, 3, 2, 4].forEach((step, i) => {
+      if (i > 1 && Math.random() < 0.32) return;
+      const start = ctx.currentTime + 0.05 + [0, 0.75, 1.5, 3, 4.125][i]!;
+      const freq = 440 * 2 ** ((chord[step]! - 69 - (this.night ? 5 : 0)) / 12);
+      const pan = ctx.createStereoPanner();
+      pan.pan.value = (i - 2) * 0.16;
+      pan.connect(out);
+      for (const harmonic of [1, 2, 3]) {
+        const osc = ctx.createOscillator(),
+          gain = ctx.createGain();
+        osc.frequency.value = freq * harmonic;
+        gain.gain.setValueAtTime(0, start);
+        gain.gain.linearRampToValueAtTime(0.17 / harmonic ** 2, start + 0.045);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 5 / harmonic);
+        osc.connect(gain).connect(pan);
+        osc.start(start);
+        osc.stop(start + 5 / harmonic + 0.05);
+      }
+    });
+  }
+
   start() {
     if (typeof window === "undefined" || !window.AudioContext) return;
     if (!this.ctx) {
@@ -68,10 +120,18 @@ export class LakeAudio {
       this.ambience.connect(this.master);
       this.effects.connect(this.master);
       this.startWater();
-      window.setInterval(() => {
-        if (this.night) this.cricketCall();
-        else this.birdCall();
-      }, 6200 + Math.random() * 5500);
+      this.music = this.ctx.createGain();
+      this.music.gain.value = this.musicVolume;
+      this.music.connect(this.master);
+      this.playPhrase();
+      this.musicTimer = window.setInterval(() => this.playPhrase(), 7500);
+      this.wildlifeTimer = window.setInterval(
+        () => {
+          if (this.night) this.cricketCall();
+          else this.birdCall();
+        },
+        6200 + Math.random() * 5500,
+      );
     }
     if (!this.muted && this.ctx.state === "suspended") void this.ctx.resume();
   }
@@ -92,7 +152,10 @@ export class LakeAudio {
     this.night = night;
   }
 
-  setVolumes(ambience: number, effects: number) {
+  setVolumes(ambience: number, effects: number, music: number) {
+    this.musicVolume = Math.max(0, Math.min(1, music));
+    if (this.ctx && this.music)
+      this.music.gain.setTargetAtTime(this.musicVolume, this.ctx.currentTime, 0.05);
     this.ambienceVolume = Math.max(0, Math.min(1, ambience));
     this.effectsVolume = Math.max(0, Math.min(1, effects));
     if (!this.ctx || !this.ambience || !this.effects) return;
@@ -117,7 +180,8 @@ export class LakeAudio {
       const data = buffer.getChannelData(0);
       fillPinkNoise(
         data,
-        (t) => 0.72 + Math.sin(t * Math.PI * 2 * 0.2) * 0.16 + Math.sin(t * Math.PI * 2 * 0.47) * 0.1,
+        (t) =>
+          0.72 + Math.sin(t * Math.PI * 2 * 0.2) * 0.16 + Math.sin(t * Math.PI * 2 * 0.47) * 0.1,
         ctx.sampleRate,
       );
       const source = ctx.createBufferSource();
@@ -360,7 +424,10 @@ export class LakeAudio {
     const buffer = ctx.createBuffer(1, ctx.sampleRate * 6, ctx.sampleRate);
     fillPinkNoise(
       buffer.getChannelData(0),
-      (t) => 0.58 + Math.sin(t * Math.PI * 2 * (1 / 6)) * 0.22 + Math.sin(t * Math.PI * 2 * (1 / 3)) * 0.12,
+      (t) =>
+        0.58 +
+        Math.sin(t * Math.PI * 2 * (1 / 6)) * 0.22 +
+        Math.sin(t * Math.PI * 2 * (1 / 3)) * 0.12,
       ctx.sampleRate,
     );
     const source = ctx.createBufferSource();
@@ -421,7 +488,14 @@ export class LakeAudio {
     const now = ctx.currentTime;
     const variant = Math.random();
 
-    const chirpNote = (startF: number, midF: number, endF: number, startAt: number, dur: number, vol: number) => {
+    const chirpNote = (
+      startF: number,
+      midF: number,
+      endF: number,
+      startAt: number,
+      dur: number,
+      vol: number,
+    ) => {
       const osc = ctx.createOscillator(),
         overtone = ctx.createOscillator(),
         overGain = ctx.createGain(),
