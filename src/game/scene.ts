@@ -472,13 +472,23 @@ export function drawScene(
   }
 
   // 5. Far Mountains — static ridges, lit per column by the travelling sun so lit faces sweep across the range
+  // Also populate `actor` as a sky/mountain/tree/cloud occlusion mask for the volumetric sunray shader
+  // (`actor` is cleared before drawing the boat in step 14).
+  if (shader) {
+    actor.fillStyle = "#000000";
+    actor.fillRect(0, 0, W, H);
+    actor.fillStyle = "#ffffff";
+    actor.fillRect(0, 0, W, HORIZON);
+  }
   const far = pick(MTN_FAR, d);
   const farShadeCol = mix(far, [10, 16, 30], 0.34);
   const skyHaze = mix(bot, top, 0.15);
   const quant = (v: number) => Math.round(v * 8) / 8; // pixel-art banding of the light ramp
+  if (shader) actor.fillStyle = "#000000";
   for (let x = 0; x < W; x++) {
     const y = farRidgeY(x);
     const ry = Math.round(y);
+    if (shader) actor.fillRect(x, ry, 1, Math.max(0, HORIZON - ry));
     const diff = quant(ridgeDiffuse(x, y, farRidgeSlope(x), sx, sy));
     const lit = Math.max(0, diff) * sunStrength;
     const shade = Math.max(0, -diff) * (0.3 + 0.7 * sunStrength);
@@ -509,9 +519,11 @@ export function drawScene(
   // 6. Near Mountains (static) & Distant Waterfall
   const nearBase = pick(MTN_NEAR, d);
   const nearShadeCol = mix(nearBase, [6, 10, 20], 0.36);
+  if (shader) actor.fillStyle = "#000000";
   for (let x = 0; x < W; x++) {
     const y = nearRidgeY(x);
     const ry = Math.round(y);
+    if (shader) actor.fillRect(x, ry, 1, Math.max(0, HORIZON - ry));
     const diff = quant(ridgeDiffuse(x, y, nearRidgeSlope(x), sx, sy));
     const lit = Math.max(0, diff) * sunStrength * 0.8;
     const shade = Math.max(0, -diff) * (0.3 + 0.7 * sunStrength);
@@ -591,11 +603,13 @@ export function drawScene(
   const pineDark = css(mix(pineBase, [4, 8, 14], 0.3));
   const drawPine = (cx: number, h: number) => {
     const litRight = sx > cx;
+    if (shader) actor.fillStyle = "#000000";
     for (let r = 0; r < h; r++) {
       const hw = Math.floor((r / h) * 3.6);
       const yy = Math.round(HORIZON - h + r);
       ctx.fillStyle = pine;
       ctx.fillRect(Math.round(cx - hw), yy, hw * 2 + 1, 1);
+      if (shader) actor.fillRect(Math.round(cx - hw), yy, hw * 2 + 1, 1);
       if (hw > 0 && r % 2 === 0) {
         if (sunStrength > 0.05) {
           ctx.fillStyle = pineLit;
@@ -662,6 +676,7 @@ export function drawScene(
   }
 
   // Headlands on either side of the cove (anchored to the lake edges).
+  if (shader) actor.fillStyle = "#000000";
   for (const side of [-1, 1]) {
     for (let i = -9; i < 18; i++) {
       const edge = i * 4 + Math.round(hash(i + side * 37) * 4);
@@ -675,6 +690,7 @@ export function drawScene(
         );
         const y = HORIZON - h + r;
         px(ctx, shadow, x - hw, y, hw * 2 + 1);
+        if (shader) actor.fillRect(Math.round(x - hw), Math.round(y), Math.round(hw * 2 + 1), 1);
         if (r % 6 >= 2)
           px(ctx, glint, x + (side > 0 ? -hw : Math.floor(hw * 0.45)), y, Math.ceil(hw * 0.56));
       }
@@ -701,11 +717,15 @@ export function drawScene(
   );
   const cloudAlphaBase = (0.66 + rainAmt * 0.18) * (1 - night) + 0.72 * night;
   const shadeAlphaBase = (0.34 + rainAmt * 0.2) * (1 - night) + 0.5 * night;
+  let sunCloudOcc = 0;
   for (let i = 0; i < cloudCount; i++) {
     const width = 24 + hash(i + 1700) * 26;
     const x = ((hash(i + 1750) * (W + width) + t * (0.9 + i * 0.22)) % (W + width)) - width;
     const y = 20 + hash(i + 1800) * 28;
     const fade = i < 4 ? 1 : clamp01((rainAmt - (i - 4) * 0.15) * 4);
+    if (!moon && sx >= x - 2 && sx <= x + width + 2 && sy >= y - 2 && sy <= y + 9) {
+      sunCloudOcc = Math.max(sunCloudOcc, fade * 0.85);
+    }
     const cloud = rgba(cloudRgb, cloudAlphaBase * fade);
     const cloudShade = rgba(shadeRgb, shadeAlphaBase * fade);
     px(ctx, cloudShade, x + 2, y + 5, width, 2);
@@ -713,6 +733,14 @@ export function drawScene(
     px(ctx, cloud, x, y + 4, width, 3);
     px(ctx, cloud, x + 6, y, 9, 4);
     px(ctx, cloud, x + width * 0.55, y + 1, 11, 3);
+    // Clouds softly occlude sunlight so moving volumetric shafts shift across the valley
+    if (shader) {
+      const cloudMask = `rgba(0,0,0,${0.72 * fade})`;
+      px(actor, cloudMask, x + 4, y + 2, width - 8, 3);
+      px(actor, cloudMask, x, y + 4, width, 3);
+      px(actor, cloudMask, x + 6, y, 9, 4);
+      px(actor, cloudMask, x + width * 0.55, y + 1, 11, 3);
+    }
     // Sun-kissed / twilight-warmed cloud crests
     const rimStrength = Math.max(sunStrength, twilightWarm * 0.65);
     if (rimStrength > 0.04) {
@@ -722,47 +750,17 @@ export function drawScene(
     }
   }
 
-  // 9. Small sun bloom & subtle lens flare (after clouds so it softly glows through them)
-  const bloomK = sunVis * (1 - night) * weatherDim;
+  // 9. Soft solar disc bloom right behind the shader pass (cinematic optical lens flare is drawn in step 19)
+  const bloomK = sunVis * (1 - sunCloudOcc * 0.65) * (1 - night) * weatherDim;
   if (bloomK > 0.01) {
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
-    const bloom = ctx.createRadialGradient(mx, my, 3, mx, my, 22);
-    bloom.addColorStop(0, rgba(sunCol, 0.26 * bloomK));
-    bloom.addColorStop(0.35, rgba(sunCol, 0.09 * bloomK));
+    const bloom = ctx.createRadialGradient(mx, my, 2, mx, my, 24);
+    bloom.addColorStop(0, rgba([255, 252, 238], 0.34 * bloomK));
+    bloom.addColorStop(0.35, rgba(sunCol, 0.14 * bloomK));
     bloom.addColorStop(1, rgba(sunCol, 0));
     ctx.fillStyle = bloom;
-    ctx.fillRect(mx - 22, my - 22, 44, 44);
-    disc(ctx, `rgba(255,250,235,${0.3 * bloomK})`, mx, my, 4);
-
-    // Subtle small sun flare: tiny glint rays + soft lens ghosts toward scene center
-    const shimmer = 0.85 + 0.15 * Math.sin(t * 2.1);
-    const rayAlpha = 0.22 * bloomK * shimmer;
-    px(ctx, rgba([255, 252, 240], rayAlpha), mx - 9, my, 19, 1);
-    px(ctx, rgba([255, 252, 240], rayAlpha * 0.85), mx, my - 8, 1, 17);
-    const fvx = W * 0.5 - mx;
-    const fvy = HORIZON * 0.58 - my;
-    disc(
-      ctx,
-      rgba([255, 225, 165], 0.11 * bloomK * shimmer),
-      mx + fvx * 0.38,
-      my + fvy * 0.38,
-      2.2,
-    );
-    disc(
-      ctx,
-      rgba([185, 240, 225], 0.09 * bloomK * shimmer),
-      mx + fvx * 0.68,
-      my + fvy * 0.68,
-      1.5,
-    );
-    disc(
-      ctx,
-      rgba([255, 195, 145], 0.08 * bloomK * shimmer),
-      mx + fvx * 0.95,
-      my + fvy * 0.95,
-      3.0,
-    );
+    ctx.fillRect(mx - 24, my - 24, 48, 48);
     ctx.restore();
   }
 
@@ -917,7 +915,9 @@ export function drawScene(
       );
   }
 
-  shader?.draw(ctx, t, mx, my, celestialVis * (moon ? 0.49 : 1), night, rainAmt);
+  const waterPower = celestialVis * (moon ? 0.48 : 1);
+  const volumetricPower = clamp01((97 - my) / 22) * (1 - rainAmt * 0.72) * (moon ? 0.42 : 1);
+  shader?.draw(ctx, actor.canvas, t, mx, my, waterPower, volumetricPower, night, rainAmt);
 
   // Small stars can fall between distorted texture samples. Keep a faint broken glint.
   if (night > 0.1) {
@@ -1538,13 +1538,14 @@ export function drawScene(
     }
 
     // Physically aligned rainfall + stationary perspective water ripples on impact.
-    // Each drop cycle fixes its landing point (impactX, impactY) so splashes expand calmly in place.
+    // Speed, travel time, and cycle length are strictly time-invariant per drop so
+    // drizzle fade-in / fade-out NEVER shifts `t % cycle` backwards (drops always fall downward!).
     const isStorm = weather === "storm";
     const maxDrops = isStorm ? 108 : 78;
     const dropCount = Math.max(2, Math.round(maxDrops * Math.pow(rainAmt, 1.3)));
     const alphaScale = 0.35 + 0.65 * rainAmt;
-    // Gentle diagonal breeze in rain; brisker slant only during thunder squalls
-    const windVx = isStorm ? -(18 + 14 * rainAmt) : -(6 + 7 * rainAmt);
+    // Calm lakeside diagonal drizzle angle; constant so trajectories never drift backwards
+    const windVx = -9;
     const rainBright = mix([216, 240, 250], [150, 186, 218], night);
     const rainSoft = mix([182, 218, 236], [116, 152, 188], night);
     const splashCol = mix([234, 248, 255], [164, 200, 230], night);
@@ -1552,12 +1553,11 @@ export function drawScene(
     ctx.lineWidth = 1;
     for (let i = 0; i < dropCount; i++) {
       const depth = Math.pow(hash(i + 301), 0.85); // 0 = distant near horizon, 1 = foreground
-      const baseSpeed = isStorm ? 132 : 96;
-      const speed = baseSpeed * (0.68 + 0.52 * depth) * (0.82 + 0.18 * rainAmt);
+      const speed = 104 * (0.68 + 0.54 * depth);
       const startY = -10 - hash(i + 610) * 18;
       const impactY = HORIZON + 2 + depth * (H - HORIZON - 7);
       const travel = Math.max(0.25, (impactY - startY) / speed);
-      const rippleDur = 0.42 + depth * 0.28;
+      const rippleDur = 0.44 + depth * 0.26;
       const cycle = travel + rippleDur;
       const rawTime = t + hash(i + 910) * cycle;
       const cycleIdx = Math.floor(rawTime / cycle);
@@ -1573,7 +1573,7 @@ export function drawScene(
         const headY = impactY - speed * timeLeft;
         if (headY < -8 || headX < -10 || headX > W + 10) continue;
 
-        const streakDt = 0.022 + 0.015 * depth + 0.008 * rainAmt;
+        const streakDt = 0.02 + 0.014 * depth + 0.008 * rainAmt;
         const tailX = headX - windVx * streakDt;
         const tailY = headY - speed * streakDt;
         const dropAlpha = (0.24 + 0.34 * depth) * alphaScale;
@@ -1642,6 +1642,68 @@ export function drawScene(
         px(ctx, `rgba(255,245,160,${fireflyFade})`, fx, fy, 1, 1);
       }
     }
+  }
+
+  // 19. Realistic Cinematic Sunlight Optical Lens Flare (veiling glare + chromatic aperture ghosts)
+  // Drawn in screen space over the whole frame so it feels like real sunlight hitting a camera lens,
+  // dimming naturally whenever the sun passes behind mountains, clouds, or rain.
+  const lensK = sunVis * (1 - sunCloudOcc * 0.8) * (1 - night) * weatherDim;
+  if (lensK > 0.02) {
+    const breath = 0.92 + 0.08 * Math.sin(t * 1.8);
+    const k = lensK * breath * (0.85 + 0.3 * sunLow);
+    const cx = W * 0.5;
+    const cy = H * 0.52;
+    const ax = cx - sx;
+    const ay = cy - sy;
+
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+
+    // Subtle warm sunlit veiling glare around the sun (soft circular optical halation, zero lines)
+    const veil = ctx.createRadialGradient(sx, sy, 2, sx, sy, 46);
+    veil.addColorStop(0, rgba([255, 248, 224], 0.24 * k));
+    veil.addColorStop(0.28, rgba(sunCol, 0.12 * k));
+    veil.addColorStop(0.65, rgba([255, 198, 128], 0.045 * k));
+    veil.addColorStop(1, "rgba(255,198,128,0)");
+    ctx.fillStyle = veil;
+    ctx.fillRect(sx - 46, sy - 46, 92, 92);
+
+    // Helper for translucent glowing camera aperture bokeh discs
+    const drawBokeh = (u: number, r: number, col: RGB, alpha: number) => {
+      const gx = sx + ax * u;
+      const gy = sy + ay * u;
+      const grad = ctx.createRadialGradient(gx, gy, r * 0.15, gx, gy, r);
+      grad.addColorStop(0, rgba(col, alpha * 0.55));
+      grad.addColorStop(0.72, rgba(col, alpha * 0.85));
+      grad.addColorStop(0.92, rgba(col, alpha * 1.1));
+      grad.addColorStop(1, rgba(col, 0));
+      ctx.fillStyle = grad;
+      ctx.fillRect(gx - r, gy - r, r * 2, r * 2);
+    };
+
+    // Helper for realistic hollow chromatic prism ring (warm amber outer rim, cool cyan-green inner rim)
+    const drawChromaticRing = (u: number, r: number, alpha: number) => {
+      const gx = sx + ax * u;
+      const gy = sy + ay * u;
+      const grad = ctx.createRadialGradient(gx, gy, r * 0.45, gx, gy, r);
+      grad.addColorStop(0, "rgba(0,0,0,0)");
+      grad.addColorStop(0.58, rgba([110, 235, 215], alpha * 0.55));
+      grad.addColorStop(0.76, rgba([255, 232, 162], alpha * 0.85));
+      grad.addColorStop(0.9, rgba([255, 138, 92], alpha * 0.72));
+      grad.addColorStop(1, "rgba(255,120,80,0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(gx - r, gy - r, r * 2, r * 2);
+    };
+
+    // Optical flare chain across the lens axis (sun -> center -> opposite quadrant)
+    drawBokeh(0.32, 8.5, [255, 214, 148], 0.11 * k);
+    drawChromaticRing(0.62, 6.5, 0.14 * k);
+    drawBokeh(0.88, 3.8, [160, 240, 224], 0.13 * k);
+    drawChromaticRing(1.26, 13.5, 0.13 * k);
+    drawBokeh(1.52, 4.2, [255, 230, 165], 0.16 * k);
+    drawChromaticRing(1.86, 19.0, 0.095 * k);
+
+    ctx.restore();
   }
 }
 
