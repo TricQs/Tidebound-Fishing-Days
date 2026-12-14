@@ -20,19 +20,84 @@ const css = (c: RGB) => `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`;
 const rgba = (c: RGB, a: number) =>
   `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${Math.max(0, Math.min(1, a))})`;
 
-// keyframes: dawn, day, dusk, night
-const SKY_TOP = ["#5367aa", "#368fc3", "#3b3561", "#081021"].map(hex);
-const SKY_BOT = ["#ffab68", "#fff0c4", "#f08356", "#1b2847"].map(hex);
-const MTN_FAR = ["#6b7aa1", "#799fb6", "#685076", "#10192c"].map(hex);
-const MTN_NEAR = ["#3e5470", "#456b78", "#3d3252", "#080f1c"].map(hex);
-const PINE = ["#1f3a3f", "#22463d", "#202538", "#050a13"].map(hex);
-const WATER = ["#397980", "#42a6ab", "#22344e", "#0a182b"].map(hex);
-const WATER_DEEP = ["#0b3748", "#0c4858", "#111a30", "#040a16"].map(hex);
+// 8 cyclic keyframes: dawn (0.0), morning (0.5), midday (1.0), late afternoon (1.5),
+// dusk (2.0), evening blue hour (2.5), midnight (3.0), pre-dawn blue hour (3.5)
+const SKY_TOP = [
+  "#425799",
+  "#448ec6",
+  "#338dc2",
+  "#3c7db4",
+  "#3e396b",
+  "#172347",
+  "#070e1f",
+  "#152245",
+].map(hex);
+const SKY_BOT = [
+  "#f59e67",
+  "#ffe8b8",
+  "#f7f2d2",
+  "#ffd08e",
+  "#ee7c50",
+  "#3b4673",
+  "#162340",
+  "#4c507c",
+].map(hex);
+const MTN_FAR = [
+  "#64729c",
+  "#7597b4",
+  "#7aa0b8",
+  "#768aa6",
+  "#695177",
+  "#2a2e4c",
+  "#0f182b",
+  "#283254",
+].map(hex);
+const MTN_NEAR = [
+  "#3b4f6e",
+  "#446778",
+  "#466d7a",
+  "#465f70",
+  "#3f3354",
+  "#181f36",
+  "#080f1c",
+  "#19233b",
+].map(hex);
+const PINE = [
+  "#1d363e",
+  "#21433e",
+  "#22473d",
+  "#233f3b",
+  "#21253a",
+  "#0f1626",
+  "#050a13",
+  "#0e1828",
+].map(hex);
+const WATER = [
+  "#36727c",
+  "#3f9ca3",
+  "#43a7ac",
+  "#3b8994",
+  "#243652",
+  "#14253e",
+  "#0a182b",
+  "#172c45",
+].map(hex);
+const WATER_DEEP = [
+  "#0d3245",
+  "#0d4354",
+  "#0c4959",
+  "#0e3a4c",
+  "#121c33",
+  "#091325",
+  "#040a16",
+  "#081528",
+].map(hex);
 
 export const CYCLE = 840; // 7 minutes of daylight and 7 minutes of night
 
 export function dayInfo(t: number) {
-  const p = ((t % CYCLE) / CYCLE) * 4;
+  const wrapped = ((t % CYCLE) + CYCLE) % CYCLE;
+  const p = (wrapped / CYCLE) * 4;
   const i = Math.floor(p) % 4;
   const j = (i + 1) % 4;
   const f = p - Math.floor(p);
@@ -40,7 +105,60 @@ export function dayInfo(t: number) {
   return { i, j, s, phase: p, isNight: p >= 2 };
 }
 
-const pick = (arr: RGB[], d: ReturnType<typeof dayInfo>) => mix(arr[d.i]!, arr[d.j]!, d.s);
+export function dayPeriodLabel(t: number): "Dawn" | "Day" | "Dusk" | "Night" {
+  const { phase } = dayInfo(t);
+  if (phase < 0.55) return "Dawn";
+  if (phase < 1.78) return "Day";
+  if (phase < 2.38) return "Dusk";
+  return "Night";
+}
+
+const clamp255 = (v: number) => Math.max(0, Math.min(255, v));
+const smootherstep = (e0: number, e1: number, x: number) => {
+  const u = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+  return u * u * u * (u * (u * 6 - 15) + 10);
+};
+
+function catmullRom(p0: number, p1: number, p2: number, p3: number, u: number) {
+  const u2 = u * u;
+  const u3 = u2 * u;
+  return (
+    0.5 *
+    (2 * p1 +
+      (-p0 + p2) * u +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * u2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * u3)
+  );
+}
+
+/** C1-continuous cyclic palette lookup across 8 stops so dawn and dusk never stall. */
+function pick(arr: RGB[], d: ReturnType<typeof dayInfo>): RGB {
+  const n = arr.length;
+  const pos = (d.phase / 4) * n;
+  const i1 = Math.floor(pos) % n;
+  const i0 = (i1 - 1 + n) % n;
+  const i2 = (i1 + 1) % n;
+  const i3 = (i1 + 2) % n;
+  const u = pos - Math.floor(pos);
+  const c0 = arr[i0]!,
+    c1 = arr[i1]!,
+    c2 = arr[i2]!,
+    c3 = arr[i3]!;
+  return [
+    clamp255(catmullRom(c0[0], c1[0], c2[0], c3[0], u)),
+    clamp255(catmullRom(c0[1], c1[1], c2[1], c3[1], u)),
+    clamp255(catmullRom(c0[2], c1[2], c2[2], c3[2], u)),
+  ];
+}
+
+/** Smooth continuous 0..1 night darkness factor wrapping seamlessly across midnight -> dawn. */
+function nightFactor(phase: number): number {
+  if (phase >= 0.55 && phase <= 1.6) return 0;
+  if (phase > 1.6 && phase < 2.75) return smootherstep(1.6, 2.75, phase);
+  if (phase >= 2.75 && phase <= 3.25) return 1;
+  const wrappedDist = phase > 3.25 ? phase - 3.25 : phase + (4 - 3.25);
+  return 1 - smootherstep(0, 1.3, wrappedDist);
+}
 const hash = (n: number) => {
   const x = Math.sin(n * 127.1) * 43758.5453;
   return x - Math.floor(x);
@@ -83,6 +201,8 @@ export interface SubFish {
 
 export interface SceneState {
   t: number;
+  /** Independent day/night clock in seconds (0..CYCLE) so cycle speed does not warp visual animations. */
+  dayTime?: number;
   phase: string;
   power: number;
   bobber: { x: number; y: number } | null;
@@ -187,7 +307,7 @@ export function drawScene(
   shader?: ReturnType<typeof createLakeShader>,
 ) {
   const { t } = st;
-  const d = dayInfo(t);
+  const d = dayInfo(st.dayTime ?? t);
   const weather: WeatherKind = st.weather ?? ((st.rain ?? 0) > 0 ? "rain" : "clear");
   // Rain is a 0..1 intensity that ramps in (drizzle -> shower) and out
   const rainAmt = clamp01(st.rain ?? (weather === "rain" || weather === "storm" ? 1 : 0));
@@ -204,11 +324,33 @@ export function drawScene(
     ctx.fillRect(0, Math.floor((b * HORIZON) / bands), W, Math.ceil(HORIZON / bands) + 1);
   }
 
-  const pan = (st.boatX ?? 68) - 68;
-  const farOffset = Math.round(pan * 0.045);
-  const nearOffset = Math.round(pan * 0.105);
-  const ridgeAt = (x: number) => Math.min(farRidgeY(x + farOffset), nearRidgeY(x + nearOffset));
-  const night = d.i === 3 ? 1 - d.s : d.j === 3 ? d.s : 0;
+  // Terrain ridges are anchored in world space so mountains never drift with boat movement.
+  const ridgeAt = mountainLineY;
+  const night = nightFactor(d.phase);
+
+  // Smooth directional sunrise & sunset atmospheric glow behind the mountains so
+  // pre-dawn -> sunrise and sunset -> blue hour evolve continuously without static pauses.
+  const dawnDelta = d.phase > 3 ? d.phase - 4 : d.phase;
+  const dawnGlow = Math.exp(-Math.pow((dawnDelta - 0.04) / 0.36, 2)) * (1 - rainAmt * 0.65);
+  const duskGlow = Math.exp(-Math.pow((d.phase - 2.0) / 0.38, 2)) * (1 - rainAmt * 0.65);
+  const twilightWarm = Math.max(dawnGlow, duskGlow);
+
+  if (dawnGlow > 0.01) {
+    const gDawn = ctx.createRadialGradient(54, HORIZON - 10, 4, 54, HORIZON - 10, 128);
+    gDawn.addColorStop(0, `rgba(255,196,126,${0.44 * dawnGlow})`);
+    gDawn.addColorStop(0.45, `rgba(244,132,102,${0.2 * dawnGlow})`);
+    gDawn.addColorStop(1, "rgba(244,132,102,0)");
+    ctx.fillStyle = gDawn;
+    ctx.fillRect(0, 0, W, HORIZON);
+  }
+  if (duskGlow > 0.01) {
+    const gDusk = ctx.createRadialGradient(W - 54, HORIZON - 10, 4, W - 54, HORIZON - 10, 132);
+    gDusk.addColorStop(0, `rgba(255,158,96,${0.46 * duskGlow})`);
+    gDusk.addColorStop(0.45, `rgba(218,104,116,${0.22 * duskGlow})`);
+    gDusk.addColorStop(1, "rgba(180,82,120,0)");
+    ctx.fillStyle = gDusk;
+    ctx.fillRect(0, 0, W, HORIZON);
+  }
 
   // Sun (phase 0..2) and Moon (phase 2..4) both rise from behind the left mountains (y = 93)
   // and set behind the right mountains (y = 93) so neither ever pops in mid-sky.
@@ -244,9 +386,10 @@ export function drawScene(
         }
       }
     }
-    // Subtle Aurora Borealis ribbon during biolume or deep night
-    if (isBiolume || night > 0.55) {
-      const auroraAlpha = (isBiolume ? 0.24 : 0.09) * night;
+    // Subtle Aurora Borealis ribbon fades smoothly in during deep night or biolume
+    const auroraFade = isBiolume ? night : smootherstep(0.5, 0.85, night);
+    if (auroraFade > 0.01) {
+      const auroraAlpha = (isBiolume ? 0.24 : 0.09) * auroraFade;
       for (let x = 20; x < W - 20; x += 2) {
         const ay = 18 + Math.sin(x * 0.035 + t * 0.4) * 6 + Math.cos(x * 0.08 - t * 0.25) * 3;
         const ah = 6 + Math.sin(x * 0.06 + t * 0.7) * 4;
@@ -304,9 +447,9 @@ export function drawScene(
   const skyHaze = mix(bot, top, 0.15);
   const quant = (v: number) => Math.round(v * 8) / 8; // pixel-art banding of the light ramp
   for (let x = 0; x < W; x++) {
-    const y = farRidgeY(x + farOffset);
+    const y = farRidgeY(x);
     const ry = Math.round(y);
-    const diff = quant(ridgeDiffuse(x, y, farRidgeSlope(x + farOffset), sx, sy));
+    const diff = quant(ridgeDiffuse(x, y, farRidgeSlope(x), sx, sy));
     const lit = Math.max(0, diff) * sunStrength;
     const shade = Math.max(0, -diff) * (0.3 + 0.7 * sunStrength);
     const body = lit > 0 ? mix(far, sunCol, lit * 0.3) : mix(far, farShadeCol, shade);
@@ -319,11 +462,12 @@ export function drawScene(
     ctx.fillStyle = css(foot);
     ctx.fillRect(x, ry + 15, 1, Math.max(0, HORIZON - ry - 15));
     if (y < 57) {
-      // Snowcaps pick up alpenglow on the sun side and cool blue on the shadow side
+      // Snowcaps pick up alpenglow at sunrise/sunset and cool blue on the shadow side
       const snowBase = mix([246, 244, 238], [96, 114, 146], night);
-      const snow =
+      const snowLit =
         lit > 0 ? mix(snowBase, sunCol, lit * 0.5) : mix(snowBase, [140, 160, 194], shade * 0.7);
-      const depth = 1 + Math.floor((57 - y) * (0.32 + 0.22 * Math.sin((x + farOffset) * 0.82)));
+      const snow = mix(snowLit, [255, 178, 132], twilightWarm * 0.34);
+      const depth = 1 + Math.floor((57 - y) * (0.32 + 0.22 * Math.sin(x * 0.82)));
       px(ctx, css(snow), x, ry, 1, depth);
     }
     // Occasional glints on the brightest sunlit crests
@@ -336,9 +480,9 @@ export function drawScene(
   const nearBase = pick(MTN_NEAR, d);
   const nearShadeCol = mix(nearBase, [6, 10, 20], 0.36);
   for (let x = 0; x < W; x++) {
-    const y = nearRidgeY(x + nearOffset);
+    const y = nearRidgeY(x);
     const ry = Math.round(y);
-    const diff = quant(ridgeDiffuse(x, y, nearRidgeSlope(x + nearOffset), sx, sy));
+    const diff = quant(ridgeDiffuse(x, y, nearRidgeSlope(x), sx, sy));
     const lit = Math.max(0, diff) * sunStrength * 0.8;
     const shade = Math.max(0, -diff) * (0.3 + 0.7 * sunStrength);
     const body = lit > 0 ? mix(nearBase, sunCol, lit * 0.24) : mix(nearBase, nearShadeCol, shade);
@@ -349,7 +493,7 @@ export function drawScene(
     ctx.fillRect(x, ry + 2, 1, Math.max(0, HORIZON - ry - 2));
   }
   // Distant mountain waterfall cascading downward through a rocky gorge (at x = 236)
-  const wfScreenX = 236 - nearOffset;
+  const wfScreenX = 236;
   const wfTop = Math.round(nearRidgeY(236)) + 4;
   const gorgeRock = css(mix(nearShadeCol, [8, 14, 24], 0.45));
   // Subtle rocky cleft at the top lip of the falls
@@ -365,8 +509,8 @@ export function drawScene(
     // Subtract `t * speed` so water and foam streaks flow DOWNWARD (+y) as time advances
     const waveA = Math.sin(wy * 0.55 - t * 16) > 0.15;
     const waveB = Math.cos(wy * 0.85 - t * 23 + 1.2) > 0.35;
-    const baseWater = d.isNight ? "rgba(78,122,158,0.48)" : "rgba(145,198,218,0.58)";
-    const crestFoam = d.isNight ? "rgba(155,205,232,0.55)" : "rgba(238,252,255,0.82)";
+    const baseWater = rgba(mix([145, 198, 218], [78, 122, 158], night), 0.58 - 0.1 * night);
+    const crestFoam = rgba(mix([238, 252, 255], [155, 205, 232], night), 0.82 - 0.27 * night);
     px(ctx, baseWater, xLeft, wy, width, 1);
     if (waveA) {
       px(ctx, crestFoam, wfScreenX, wy, 1, 1);
@@ -386,7 +530,7 @@ export function drawScene(
   const poolPulse = Math.sin(t * 8) * 0.6;
   px(
     ctx,
-    d.isNight ? "rgba(145,195,220,0.38)" : "rgba(230,248,255,0.62)",
+    rgba(mix([230, 248, 255], [145, 195, 220], night), 0.62 - 0.24 * night),
     wfScreenX - 1 + poolPulse * 0.4,
     HORIZON - 1,
     4,
@@ -394,20 +538,18 @@ export function drawScene(
   );
   px(
     ctx,
-    d.isNight ? "rgba(120,170,198,0.22)" : "rgba(215,242,250,0.34)",
+    rgba(mix([215, 242, 250], [120, 170, 198], night), 0.34 - 0.12 * night),
     wfScreenX - 2,
     HORIZON - 2,
     6,
     1,
   );
 
-  // Distant spruce bands, separated by lake mist.
+  // Distant spruce bands, separated by lake mist (anchored in world space).
   for (let layer = 0; layer < 2; layer++) {
-    const offset = Math.round(pan * (0.14 + layer * 0.04));
     const tone = css(mix(nearBase, pick(PINE, d), 0.28 + layer * 0.34));
     for (let x = 0; x < W; x++) {
-      const u = x + offset;
-      const h = 14 - layer * 5 + 6 * Math.sin(u * 0.046 + layer * 3) + hash(u + layer * 471) * 6;
+      const h = 14 - layer * 5 + 6 * Math.sin(x * 0.046 + layer * 3) + hash(x + layer * 471) * 6;
       px(ctx, tone, x, HORIZON - h, 1, h + 1);
     }
   }
@@ -462,13 +604,12 @@ export function drawScene(
   px(ctx, css(cabWall), CABIN_X, HORIZON - 5, 9, 4);
   px(ctx, css(cabWallLit), roofLitRight ? CABIN_X + 5 : CABIN_X, HORIZON - 5, 4, 4);
   px(ctx, css(mix(cabWall, [10, 8, 8], 0.5)), CABIN_X + 5, HORIZON - 4, 2, 3); // door
-  const cabinLit = d.isNight || d.i === 2 || isRaining;
-  if (cabinLit) {
-    const winFlicker = 0.85 + 0.15 * Math.sin(t * 5);
+  const cabinGlow = clamp01(Math.max(smootherstep(0.18, 0.55, night), rainAmt * 0.9));
+  px(ctx, css(mix([43, 58, 68], [255, 212, 120], cabinGlow)), CABIN_X + 1, HORIZON - 4, 2, 1);
+  if (cabinGlow > 0.02) {
+    const winFlicker = (0.85 + 0.15 * Math.sin(t * 5)) * cabinGlow;
     px(ctx, `rgba(255,190,90,${0.22 * winFlicker})`, CABIN_X, HORIZON - 5, 4, 3);
     px(ctx, `rgba(255,212,120,${winFlicker})`, CABIN_X + 1, HORIZON - 4, 2, 1);
-  } else {
-    px(ctx, "#2b3a44", CABIN_X + 1, HORIZON - 4, 2, 1);
   }
   // Foreground pines framing the cabin
   drawPine(CABIN_X - 4, 11);
@@ -490,10 +631,10 @@ export function drawScene(
     disc(ctx, rgba(smokeCol, a), sxp, syp, size);
   }
 
-  // Headlands on either side of the cove.
+  // Headlands on either side of the cove (anchored to the lake edges).
   for (const side of [-1, 1]) {
     for (let i = -9; i < 18; i++) {
-      const edge = i * 4 + Math.round(hash(i + side * 37) * 4) - Math.round(pan * 0.21) * side;
+      const edge = i * 4 + Math.round(hash(i + side * 37) * 4);
       const x = side === 1 ? W - edge : edge;
       const h = Math.round((1 - Math.max(0, i) / 20) * (32 + hash(i + 20 * side) * 47));
       const shadow = css(mix(pineBase, [3, 16, 32], 0.48));
@@ -510,27 +651,42 @@ export function drawScene(
     }
   }
 
-  // 8. Clouds with volume shading (grey and thicken as the rain builds)
+  // 8. Clouds with smooth continuous day -> twilight blush -> night shading
   const cloudCount = 4 + Math.ceil(rainAmt * 4);
+  const dayCloudBase = mix([242, 246, 238], [146, 156, 168], rainAmt);
+  const nightCloudBase = mix([28, 42, 66], [20, 28, 42], rainAmt);
+  const twilightCloudBase = mix([255, 198, 158], [145, 132, 152], rainAmt);
+  const cloudRgb: RGB = mix(
+    mix(dayCloudBase, nightCloudBase, night),
+    twilightCloudBase,
+    twilightWarm * 0.58 * (1 - night * 0.45),
+  );
+  const dayShadeBase = mix([176, 198, 204], [108, 118, 132], rainAmt);
+  const nightShadeBase: RGB = [17, 27, 45];
+  const twilightShadeBase = mix([198, 126, 128], [86, 84, 108], rainAmt);
+  const shadeRgb: RGB = mix(
+    mix(dayShadeBase, nightShadeBase, night),
+    twilightShadeBase,
+    twilightWarm * 0.52 * (1 - night * 0.45),
+  );
+  const cloudAlphaBase = (0.66 + rainAmt * 0.18) * (1 - night) + 0.72 * night;
+  const shadeAlphaBase = (0.34 + rainAmt * 0.2) * (1 - night) + 0.5 * night;
   for (let i = 0; i < cloudCount; i++) {
     const width = 24 + hash(i + 1700) * 26;
     const x = ((hash(i + 1750) * (W + width) + t * (0.9 + i * 0.22)) % (W + width)) - width;
     const y = 20 + hash(i + 1800) * 28;
     const fade = i < 4 ? 1 : clamp01((rainAmt - (i - 4) * 0.15) * 4);
-    const cloudRgb: RGB = d.isNight
-      ? mix([28, 42, 66], [22, 30, 44], rainAmt)
-      : mix([242, 246, 238], [146, 156, 168], rainAmt);
-    const shadeRgb: RGB = d.isNight ? [17, 27, 45] : mix([176, 198, 204], [108, 118, 132], rainAmt);
-    const cloud = rgba(cloudRgb, (d.isNight ? 0.72 : 0.66 + rainAmt * 0.18) * fade);
-    const cloudShade = rgba(shadeRgb, (d.isNight ? 0.5 : 0.34 + rainAmt * 0.2) * fade);
+    const cloud = rgba(cloudRgb, cloudAlphaBase * fade);
+    const cloudShade = rgba(shadeRgb, shadeAlphaBase * fade);
     px(ctx, cloudShade, x + 2, y + 5, width, 2);
     px(ctx, cloud, x + 4, y + 2, width - 8, 3);
     px(ctx, cloud, x, y + 4, width, 3);
     px(ctx, cloud, x + 6, y, 9, 4);
     px(ctx, cloud, x + width * 0.55, y + 1, 11, 3);
-    // Sun-kissed top edges
-    if (sunStrength > 0.05) {
-      const rim = rgba(sunCol, 0.3 * sunStrength * fade);
+    // Sun-kissed / twilight-warmed cloud crests
+    const rimStrength = Math.max(sunStrength, twilightWarm * 0.65);
+    if (rimStrength > 0.04) {
+      const rim = rgba(mix(sunCol, [255, 178, 122], twilightWarm), 0.32 * rimStrength * fade);
       px(ctx, rim, x + 6, y, 9, 1);
       px(ctx, rim, x + width * 0.55, y + 1, 11, 1);
     }
@@ -616,16 +772,16 @@ export function drawScene(
 
   // Subtle horizontal bathymetry tint: warm teal shallows on left, deep indigo trench on right
   const bathyGrad = ctx.createLinearGradient(0, HORIZON, W, HORIZON);
-  bathyGrad.addColorStop(0, d.isNight ? "rgba(35,85,90,0.14)" : "rgba(75,175,165,0.18)");
+  bathyGrad.addColorStop(0, rgba(mix([75, 175, 165], [35, 85, 90], night), 0.18 - 0.04 * night));
   bathyGrad.addColorStop(0.38, "rgba(0,0,0,0)");
   bathyGrad.addColorStop(0.75, "rgba(8,22,42,0.16)");
   bathyGrad.addColorStop(1, "rgba(4,10,24,0.34)");
   ctx.fillStyle = bathyGrad;
   ctx.fillRect(0, HORIZON, W, H - HORIZON);
 
-  // Underwater sunbeams / god rays in daytime (fade out as rain builds)
-  if (!d.isNight && rainAmt < 0.95) {
-    const rayK = 1 - rainAmt;
+  // Underwater sunbeams / god rays fade smoothly with sunStrength (no abrupt sunset cut)
+  if (sunStrength > 0.02) {
+    const rayK = sunStrength;
     for (let r = 0; r < 4; r++) {
       const rx = 65 + r * 62 + Math.sin(t * 0.4 + r) * 8;
       for (let dy = 2; dy < 42; dy += 2) {
@@ -663,11 +819,11 @@ export function drawScene(
   }
 
   // Cabin window reflection on the water below the treeline
-  if (cabinLit) {
+  if (cabinGlow > 0.02) {
     for (let k = 0; k < 4; k++) {
       px(
         ctx,
-        "rgba(255,195,95,0.16)",
+        `rgba(255,195,95,${0.16 * cabinGlow})`,
         CABIN_X + Math.sin(t * 3 + k) * 1.5,
         HORIZON + 2 + k * 2,
         3 - k * 0.5,
@@ -712,23 +868,18 @@ export function drawScene(
     }
   }
 
-  // Mountain & Pine reflections
+  // Mountain & Pine reflections (smooth day-to-night color blending)
+  const mtnReflCol = rgba(mix([150, 180, 180], [76, 91, 119], night), 0.11 + 0.01 * night);
+  const pineReflCol = rgba(mix([31, 62, 59], [28, 44, 59], night), 0.13 + 0.05 * night);
   for (let x = 0; x < W; x += 2) {
     const ridge = ridgeAt(x);
     const depth = Math.min(27, Math.max(3, (HORIZON - ridge) * 0.32));
     const shimmer = Math.sin(t * 1.8 + x * 0.19) * 1.5;
-    px(
-      ctx,
-      d.isNight ? "rgba(76,91,119,0.12)" : "rgba(150,180,180,0.11)",
-      x + shimmer,
-      HORIZON + depth,
-      1 + (x % 7 === 0 ? 2 : 0),
-      1,
-    );
+    px(ctx, mtnReflCol, x + shimmer, HORIZON + depth, 1 + (x % 7 === 0 ? 2 : 0), 1);
     if (x % 6 === 0)
       px(
         ctx,
-        d.isNight ? "rgba(28,44,59,0.18)" : "rgba(31,62,59,0.13)",
+        pineReflCol,
         x - shimmer,
         HORIZON + 3 + hash(x + 1880) * 7,
         2,
@@ -762,9 +913,7 @@ export function drawScene(
       const alpha = sf.curious ? 0.52 : 0.28;
       const shadowCol = isBiolume
         ? `rgba(45,212,191,${alpha})`
-        : d.isNight
-          ? `rgba(8,18,32,${alpha + 0.15})`
-          : `rgba(14,42,56,${alpha})`;
+        : rgba(mix([14, 42, 56], [8, 18, 32], night), alpha + 0.15 * night);
       const w = sf.size;
       px(ctx, shadowCol, sf.x - w / 2, sf.y, w, 2);
       px(ctx, shadowCol, sf.x - w / 2 + 1, sf.y - 1, Math.max(2, w - 2), 1);
@@ -775,19 +924,23 @@ export function drawScene(
   }
 
   // 12. Left Shoreline Reeds, Lily Pads & Wooden Willow Dock
-  // Cattails & Reeds near left shore
+  // Cattails & Reeds near left shore (smooth day-to-night color blending)
+  const reedStemCol = css(mix([45, 90, 67], [18, 38, 36], night));
+  const reedHeadCol = css(mix([92, 58, 33], [36, 25, 20], night));
   const reedPositions = [32, 36, 41, 44, 49, 54, 118, 122];
   reedPositions.forEach((rx, idx) => {
     const sway = Math.sin(t * 1.8 + idx) * 1.2;
     const rh = 9 + (idx % 3) * 3;
     const ry = HORIZON + 4 + (idx % 4) * 3;
-    line(ctx, d.isNight ? "#122624" : "#2d5a43", rx, ry, rx + sway, ry - rh);
+    line(ctx, reedStemCol, rx, ry, rx + sway, ry - rh);
     if (idx % 2 === 0) {
-      px(ctx, d.isNight ? "#241914" : "#5c3a21", rx + sway * 0.8, ry - rh + 2, 1, 3);
+      px(ctx, reedHeadCol, rx + sway * 0.8, ry - rh + 2, 1, 3);
     }
   });
 
   // Floating Lily Pads & Lotus in Shallows
+  const lilyBaseCol = css(mix([58, 125, 82], [23, 56, 49], night));
+  const lilyTopCol = css(mix([82, 158, 102], [33, 77, 66], night));
   const lilies = [
     { x: 48, y: HORIZON + 18, flower: true },
     { x: 60, y: HORIZON + 24, flower: false },
@@ -796,8 +949,8 @@ export function drawScene(
   ];
   lilies.forEach((lp, idx) => {
     const bob = Math.sin(t * 1.6 + idx * 2) * 0.5;
-    px(ctx, d.isNight ? "#173831" : "#3a7d52", lp.x, lp.y + bob, 6, 2);
-    px(ctx, d.isNight ? "#214d42" : "#529e66", lp.x + 1, lp.y - 1 + bob, 4, 1);
+    px(ctx, lilyBaseCol, lp.x, lp.y + bob, 6, 2);
+    px(ctx, lilyTopCol, lp.x + 1, lp.y - 1 + bob, 4, 1);
     if (lp.flower) {
       px(ctx, "#f48fb1", lp.x + 2, lp.y - 2 + bob, 2, 2);
       px(ctx, "#fce4ec", lp.x + 2, lp.y - 2 + bob, 1, 1);
@@ -816,13 +969,47 @@ export function drawScene(
   for (let dx = 1; dx < 33; dx += 4) {
     px(ctx, "#8c5630", dx, dockY - 2, 3, 2);
   }
-  // Dock Post & Hanging Warm Lantern
+  // Dock Post & Hanging Warm Lantern (lights up ONLY at night, fading smoothly at dusk/dawn, attracting laron)
   px(ctx, "#4a2b17", 29, dockY - 14, 2, 12);
   px(ctx, "#4a2b17", 29, dockY - 14, 5, 1);
-  const lanternOn = d.isNight || d.i === 2 || d.i === 0 || isRaining;
-  px(ctx, lanternOn ? "#ffd166" : "#8d99ae", 33, dockY - 12, 2, 3);
+  const lanternAmt = d.isNight
+    ? smootherstep(2.04, 2.34, d.phase) * (1 - smootherstep(3.72, 3.98, d.phase))
+    : 0;
+  const mothAmt = d.isNight
+    ? smootherstep(2.14, 2.44, d.phase) * (1 - smootherstep(3.66, 3.94, d.phase))
+    : 0;
+  const lanternOn = lanternAmt > 0.02;
+  const lanternX = 33;
+  const lanternY = dockY - 12;
+  // Iron lantern cap and base frame
+  px(ctx, "#2a1f1b", lanternX, lanternY - 1, 2, 1);
+  px(ctx, "#2a1f1b", lanternX, lanternY + 3, 2, 1);
+  // Smoothly transition lantern glass from unlit cool glass to warm amber flame
+  px(ctx, css(mix([100, 116, 134], [255, 190, 79], lanternAmt)), lanternX, lanternY, 2, 3);
   if (lanternOn) {
-    const lGlow = 0.22 + 0.05 * Math.sin(t * 6);
+    const flicker = 0.88 + 0.12 * Math.sin(t * 7.5 + Math.sin(t * 3.1));
+    const intensity = lanternAmt * flicker;
+    px(ctx, rgba([255, 243, 184], lanternAmt), lanternX, lanternY + 1, 2, 1);
+
+    // Warm radial lantern bloom against the dark night sky
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const lampGrad = ctx.createRadialGradient(
+      lanternX + 1,
+      lanternY + 1.5,
+      1,
+      lanternX + 1,
+      lanternY + 1.5,
+      14,
+    );
+    lampGrad.addColorStop(0, `rgba(255,224,130,${0.34 * intensity})`);
+    lampGrad.addColorStop(0.45, `rgba(255,180,75,${0.14 * intensity})`);
+    lampGrad.addColorStop(1, "rgba(255,160,60,0)");
+    ctx.fillStyle = lampGrad;
+    ctx.fillRect(lanternX - 13, lanternY - 13, 28, 28);
+    ctx.restore();
+
+    const lGlow = (0.24 + 0.05 * Math.sin(t * 6)) * intensity;
     for (let r = 1; r <= 6; r++) {
       px(
         ctx,
@@ -833,31 +1020,45 @@ export function drawScene(
         r * 2,
       );
     }
-    // Tiny 1-pixel moths (laron) fluttering & orbiting around the warm dock lantern
-    if (rainAmt < 0.85) {
-      const mothCount = rainAmt > 0.45 ? 2 : 4;
+
+    // Fluttering moths (laron) orbiting & darting around the glowing dock lantern at night
+    if (mothAmt > 0.02) {
+      const mothCount = rainAmt > 0.65 ? 2 : rainAmt > 0.25 ? 4 : 6;
+      const damp = (1 - rainAmt * 0.45) * mothAmt;
       for (let m = 0; m < mothCount; m++) {
-        const orbit = t * (3.1 + m * 0.75) + m * 1.85;
-        const flutter = Math.sin(t * 15 + m * 3.7) * 0.85;
-        const rx = 2.6 + (m % 2) * 1.7 + Math.sin(t * 1.4 + m) * 0.7;
-        const ry = 1.6 + ((m + 1) % 2) * 1.1;
-        const laronX = 33.5 + Math.cos(orbit) * rx;
-        const laronY = dockY - 11 + Math.sin(orbit * 1.25 + m) * ry + flutter;
-        const wingAlpha = (0.55 + 0.45 * Math.sin(t * 22 + m * 4.1)) * (1 - rainAmt * 0.8);
-        px(ctx, `rgba(255,238,180,${wingAlpha})`, laronX, laronY, 1, 1);
+        const dir = m % 2 === 0 ? 1 : -1;
+        const speed = (2.6 + hash(m + 21) * 1.9) * dir;
+        const orbit = t * speed + hash(m + 41) * Math.PI * 2;
+        const rx = 3.2 + (m % 3) * 2.1 + Math.sin(t * 1.7 + m * 2.1) * 1.1;
+        const ry = 2.0 + ((m + 1) % 3) * 1.3 + Math.cos(t * 2.1 + m) * 0.6;
+        const flutter = Math.sin(t * (16 + m * 2.3) + m * 3.7) * 0.9;
+        const laronX = lanternX + 1 + Math.cos(orbit) * rx;
+        const laronY = lanternY + 1 + Math.sin(orbit * 1.35 + m * 0.8) * ry + flutter;
+        const flap = Math.sin(t * 26 + m * 4.7);
+        const bodyAlpha = (0.68 + 0.32 * Math.max(0, flap)) * damp;
+        px(ctx, `rgba(255,247,208,${bodyAlpha})`, laronX, laronY, 1, 1);
+        // Tiny flickering wing pixel so the laron reads clearly as a fluttering moth
+        if (flap > 0.15) {
+          const wingDx = Math.cos(orbit) >= 0 ? -1 : 1;
+          px(ctx, `rgba(255,232,168,${0.48 * damp})`, laronX + wingDx, laronY - 1, 1, 1);
+        }
       }
     }
+
     // Lantern reflection on dockside water
     for (let k = 0; k < 5; k++) {
       px(
         ctx,
-        `rgba(255,195,90,${0.22 - k * 0.035})`,
+        `rgba(255,195,90,${(0.24 - k * 0.038) * intensity})`,
         32 + Math.sin(t * 3 + k) * 1.5,
         dockY + 12 + k * 3,
         4 - k * 0.5,
         1,
       );
     }
+  } else {
+    // Daytime unlit lantern glass highlight
+    px(ctx, "#8fa2b5", lanternX, lanternY, 1, 2);
   }
 
   // 13. Natural Jumping Fish in background
@@ -940,7 +1141,7 @@ export function drawScene(
     px(ctx, "#2b3a4a", mxBoat(6, 18), by - 14, 18, 14);
     px(ctx, "#d4a359", mxBoat(5, 20), by - 15, 20, 2);
     // Glowing cabin porthole
-    px(ctx, lanternOn ? "#ffd166" : "#a8dadc", mxBoat(12, 5), by - 9, 5, 4);
+    px(ctx, css(mix([168, 218, 220], [255, 209, 102], lanternAmt)), mxBoat(12, 5), by - 9, 5, 4);
     // Brass smokestack
     px(ctx, "#c98a3b", mxBoat(13, 4), by - 24, 4, 9);
     px(ctx, "#e6b86a", mxBoat(12, 6), by - 25, 6, 2);
@@ -1001,9 +1202,9 @@ export function drawScene(
     const lx = mxBoat(57, 2),
       ly = by - 5;
     line(ctx, "#4a2c18", mxBoat(54, 1), by, lx + (facing < 0 ? 1 : 0), ly);
-    px(ctx, lanternOn ? "#ffd166" : "#94a3b8", lx, ly, 2, 3);
+    px(ctx, css(mix([148, 163, 184], [255, 209, 102], lanternAmt)), lx, ly, 2, 3);
     if (lanternOn) {
-      const bGlow = 0.25 + 0.05 * Math.sin(t * 7);
+      const bGlow = (0.25 + 0.05 * Math.sin(t * 7)) * lanternAmt;
       for (let r = 1; r <= 7; r++) {
         px(
           ctx,
@@ -1018,7 +1219,7 @@ export function drawScene(
       for (let k = 0; k < 5; k++) {
         px(
           ctx,
-          `rgba(255,200,95,${0.24 - k * 0.04})`,
+          `rgba(255,200,95,${(0.24 - k * 0.04) * lanternAmt})`,
           lx - 1 + Math.sin(t * 4 + k) * 2,
           waterline + 3 + k * 2,
           4 - k * 0.5,
@@ -1281,14 +1482,14 @@ export function drawScene(
     ctx.fillStyle = overcast;
     ctx.fillRect(0, 0, W, H);
 
-    // Smooth atmospheric mist that only appears during rain (soft vertical gradient + radial clouds, no lines)
-    const mistRgb = d.isNight ? "95,120,145" : "195,218,228";
+    // Smooth atmospheric mist that only appears during rain (continuous day/night tint)
+    const mistCol = mix([195, 218, 228], [95, 120, 145], night);
     const mistGrad = ctx.createLinearGradient(0, HORIZON - 32, 0, HORIZON + 46);
-    mistGrad.addColorStop(0, `rgba(${mistRgb},0)`);
-    mistGrad.addColorStop(0.32, `rgba(${mistRgb},${(d.isNight ? 0.055 : 0.085) * rainAmt})`);
-    mistGrad.addColorStop(0.5, `rgba(${mistRgb},${(d.isNight ? 0.095 : 0.135) * rainAmt})`);
-    mistGrad.addColorStop(0.72, `rgba(${mistRgb},${(d.isNight ? 0.05 : 0.075) * rainAmt})`);
-    mistGrad.addColorStop(1, `rgba(${mistRgb},0)`);
+    mistGrad.addColorStop(0, rgba(mistCol, 0));
+    mistGrad.addColorStop(0.32, rgba(mistCol, (0.085 - 0.03 * night) * rainAmt));
+    mistGrad.addColorStop(0.5, rgba(mistCol, (0.135 - 0.04 * night) * rainAmt));
+    mistGrad.addColorStop(0.72, rgba(mistCol, (0.075 - 0.025 * night) * rainAmt));
+    mistGrad.addColorStop(1, rgba(mistCol, 0));
     ctx.fillStyle = mistGrad;
     ctx.fillRect(0, HORIZON - 32, W, 78);
 
@@ -1298,49 +1499,98 @@ export function drawScene(
       const mxp = ((m * 95 + t * (2.2 + m * 0.45)) % (W + mRad * 2)) - mRad;
       const myp = HORIZON - 2 + Math.sin(t * 0.4 + m * 1.7) * 5 + (m % 2) * 8;
       const puff = ctx.createRadialGradient(mxp, myp, 2, mxp, myp, mRad);
-      const puffAlpha = (d.isNight ? 0.05 : 0.075) * rainAmt;
-      puff.addColorStop(0, `rgba(${mistRgb},${puffAlpha})`);
-      puff.addColorStop(0.55, `rgba(${mistRgb},${puffAlpha * 0.45})`);
-      puff.addColorStop(1, `rgba(${mistRgb},0)`);
+      const puffAlpha = (0.075 - 0.025 * night) * rainAmt;
+      puff.addColorStop(0, rgba(mistCol, puffAlpha));
+      puff.addColorStop(0.55, rgba(mistCol, puffAlpha * 0.45));
+      puff.addColorStop(1, rgba(mistCol, 0));
       ctx.fillStyle = puff;
       ctx.fillRect(mxp - mRad, myp - mRad, mRad * 2, mRad * 2);
     }
 
-    const maxDrops = weather === "storm" ? 96 : 72;
-    // Ease-in drop count so early transition feels like a gentle drizzle
-    const dropCount = Math.max(2, Math.round(maxDrops * Math.pow(rainAmt, 1.35)));
-    const dropLen = 2.5 + rainAmt * 3.8;
-    const slantX = 0.8 + rainAmt * 2.2;
+    // Physically aligned rainfall + stationary perspective water ripples on impact.
+    // Each drop cycle fixes its landing point (impactX, impactY) so splashes expand calmly in place.
+    const isStorm = weather === "storm";
+    const maxDrops = isStorm ? 108 : 78;
+    const dropCount = Math.max(2, Math.round(maxDrops * Math.pow(rainAmt, 1.3)));
     const alphaScale = 0.35 + 0.65 * rainAmt;
+    // Gentle diagonal breeze in rain; brisker slant only during thunder squalls
+    const windVx = isStorm ? -(18 + 14 * rainAmt) : -(6 + 7 * rainAmt);
+    const rainBright = mix([216, 240, 250], [150, 186, 218], night);
+    const rainSoft = mix([182, 218, 236], [116, 152, 188], night);
+    const splashCol = mix([234, 248, 255], [164, 200, 230], night);
+
     ctx.lineWidth = 1;
     for (let i = 0; i < dropCount; i++) {
-      const startY = hash(i + 610) * 54;
-      const impactY = HORIZON + 2 + hash(i + 710) * (H - HORIZON - 8);
-      const baseSpd = weather === "storm" ? 95 : 72;
-      const speed = baseSpd * (0.65 + 0.35 * rainAmt) + hash(i + 810) * (54 + 30 * rainAmt);
-      const travel = Math.max(0.18, (impactY - startY) / speed);
-      const cycle = travel + 0.65;
-      const age = (t + hash(i + 910) * cycle) % cycle;
-      const rawX =
-        hash(i + 210) * W - t * (14 + 10 * rainAmt + hash(i + 410) * (18 + 10 * rainAmt));
-      const x0 = ((rawX % W) + W) % W;
+      const depth = Math.pow(hash(i + 301), 0.85); // 0 = distant near horizon, 1 = foreground
+      const baseSpeed = isStorm ? 132 : 96;
+      const speed = baseSpeed * (0.68 + 0.52 * depth) * (0.82 + 0.18 * rainAmt);
+      const startY = -10 - hash(i + 610) * 18;
+      const impactY = HORIZON + 2 + depth * (H - HORIZON - 7);
+      const travel = Math.max(0.25, (impactY - startY) / speed);
+      const rippleDur = 0.42 + depth * 0.28;
+      const cycle = travel + rippleDur;
+      const rawTime = t + hash(i + 910) * cycle;
+      const cycleIdx = Math.floor(rawTime / cycle);
+      const age = rawTime - cycleIdx * cycle;
+
+      // Fixed landing spot per drop cycle — fresh random X every cycle, never dragged by wind!
+      const impactX = hash(i * 19.37 + cycleIdx * 73.13 + 210) * (W + 16) - 8;
+
       if (age < travel) {
-        const y = startY + age * speed;
-        if (y < impactY) {
-          ctx.strokeStyle =
-            i % 4 === 0
-              ? `rgba(205,235,245,${0.52 * alphaScale})`
-              : `rgba(175,215,232,${0.32 * alphaScale})`;
-          ctx.beginPath();
-          ctx.moveTo(x0 + slantX, y);
-          ctx.lineTo(x0, y + dropLen);
-          ctx.stroke();
+        // Compute drop trajectory strictly backward from its fixed landing spot along (windVx, speed)
+        const timeLeft = travel - age;
+        const headX = impactX - windVx * timeLeft;
+        const headY = impactY - speed * timeLeft;
+        if (headY < -8 || headX < -10 || headX > W + 10) continue;
+
+        const streakDt = 0.022 + 0.015 * depth + 0.008 * rainAmt;
+        const tailX = headX - windVx * streakDt;
+        const tailY = headY - speed * streakDt;
+        const dropAlpha = (0.24 + 0.34 * depth) * alphaScale;
+        ctx.strokeStyle = rgba(depth > 0.55 ? rainBright : rainSoft, dropAlpha);
+        ctx.beginPath();
+        ctx.moveTo(tailX, tailY);
+        ctx.lineTo(headX, Math.min(impactY, headY));
+        ctx.stroke();
+      } else if (impactX >= -4 && impactX <= W + 4) {
+        // Stationary water impact: micro splash plume + expanding foreshortened pixel ripple ring
+        const u = (age - travel) / rippleDur;
+        const fade = Math.pow(1 - u, 1.35) * (0.42 + 0.42 * depth) * alphaScale;
+        if (fade <= 0.02) continue;
+
+        // Tiny vertical water crown bounce right at impact
+        if (u < 0.28) {
+          const crownU = u / 0.28;
+          const lift = Math.sin(crownU * Math.PI) * (1.1 + depth * 1.4);
+          px(
+            ctx,
+            rgba(splashCol, (1 - crownU * 0.6) * 0.72 * alphaScale),
+            impactX,
+            impactY - lift,
+            1,
+            1,
+          );
         }
-      } else {
-        const pulse = 1 - (age - travel) / 0.65;
-        const radius = 1 + (1 - pulse) * (1.5 + 1.5 * rainAmt);
-        px(ctx, `rgba(225,244,250,${pulse * 0.65 * alphaScale})`, x0 - radius, impactY, 2, 1);
-        px(ctx, `rgba(225,244,250,${pulse * 0.65 * alphaScale})`, x0 + radius, impactY, 2, 1);
+
+        // Calm expanding elliptical ripple centered firmly at (impactX, impactY)
+        const rx = 0.8 + Math.pow(u, 0.72) * (2.4 + depth * 3.8);
+        const ry = Math.max(0.45, rx * 0.33);
+        const ringCol = rgba(splashCol, fade);
+        px(ctx, ringCol, impactX - rx, impactY, 1, 1);
+        px(ctx, ringCol, impactX + rx, impactY, 1, 1);
+        if (rx > 1.8) {
+          const arcCol = rgba(splashCol, fade * 0.62);
+          const midX = rx * 0.55;
+          px(ctx, arcCol, impactX - midX, impactY - ry, 1, 1);
+          px(ctx, arcCol, impactX + midX, impactY - ry, 1, 1);
+          px(ctx, arcCol, impactX - midX, impactY + ry, 1, 1);
+          px(ctx, arcCol, impactX + midX, impactY + ry, 1, 1);
+        }
+        if (depth > 0.4 && rx > 2.6) {
+          const crestCol = rgba(splashCol, fade * 0.42);
+          px(ctx, crestCol, impactX, impactY - ry, 1, 1);
+          px(ctx, crestCol, impactX, impactY + ry, 1, 1);
+        }
       }
     }
   }
@@ -1350,15 +1600,16 @@ export function drawScene(
     ctx.fillRect(0, 0, W, H);
   }
 
-  // 18. Fireflies at dusk & night
-  if (night > 0.18 && !isRaining) {
+  // 18. Fireflies fade smoothly in at dusk/night and gently out at dawn or rain
+  const fireflyFade = smootherstep(0.2, 0.58, night) * clamp01(1 - rainAmt * 2.2);
+  if (fireflyFade > 0.02) {
     for (let k = 0; k < 10; k++) {
       const fx = (hash(k) * W + Math.sin(t * 0.5 + k) * 14) % W;
       const fy = HORIZON - 4 - hash(k + 9) * 24 + Math.sin(t + k * 2) * 3;
       const pulse = Math.sin(t * 2.4 + k * 3);
       if (pulse > 0.1) {
-        px(ctx, `rgba(255,230,120,${night * pulse * 0.3})`, fx - 1, fy - 1, 3, 3);
-        px(ctx, `rgba(255,245,160,${night})`, fx, fy, 1, 1);
+        px(ctx, `rgba(255,230,120,${fireflyFade * pulse * 0.3})`, fx - 1, fy - 1, 3, 3);
+        px(ctx, `rgba(255,245,160,${fireflyFade})`, fx, fy, 1, 1);
       }
     }
   }
@@ -1378,7 +1629,10 @@ export function presentLake(
   const target = boat + 30 + ((st.bobber?.x ?? boat + 30) - boat - 30) * travel;
   const left = Math.min(boat, target) - 8,
     right = Math.max(boat + 60, target) + 8;
-  const width = Math.min(W, Math.max(156, Math.ceil(right - left), Math.round(H * aspect)));
+  const width =
+    aspect >= 0.95
+      ? W
+      : Math.min(W, Math.max(156, Math.ceil(right - left), Math.round(H * aspect)));
   const height = Math.max(H, Math.round(width / Math.max(0.3, aspect)));
   if (canvas.width !== width || canvas.height !== height) {
     canvas.width = width;
@@ -1387,7 +1641,8 @@ export function presentLake(
   }
   const origin = Math.max(0, Math.min(W - width, Math.round((left + right - width) / 2)));
   const top = Math.round((height - H) * 0.54);
-  const d = dayInfo(st.t);
+  const d = dayInfo(st.dayTime ?? st.t);
+  const night = nightFactor(d.phase);
   if (height > H) {
     const sky = pick(SKY_TOP, d);
     const grad = view.createLinearGradient(0, 0, 0, height);
@@ -1413,30 +1668,27 @@ export function presentLake(
     const water = pick(WATER_DEEP, d);
     const blend = view.createLinearGradient(0, top, 0, top + H);
     blend.addColorStop(0, css(sky));
-    blend.addColorStop(0.092, rgba(sky, 0));
+    blend.addColorStop(0.055, rgba(sky, 0));
     blend.addColorStop(0.93, rgba(water, 0));
     blend.addColorStop(1, css(water));
     view.fillStyle = blend;
     view.fillRect(0, top, width, H);
-    if (d.isNight)
+    if (night > 0.05)
       for (let i = 0; i < 45; i++) {
         px(
           view,
-          rgba(
-            [255, 250, 221],
-            Math.sin((d.phase * Math.PI) / 2) ** 2 * (0.45 + 0.35 * Math.sin(st.t + i)),
-          ),
+          rgba([255, 250, 221], night * (0.45 + 0.35 * Math.sin(st.t + i))),
           hash(i + 31) * width,
           hash(i + 7) * top,
         );
       }
   }
   // Wind-blown reeds at the near bank.
+  const cattailHighlight = css(mix([212, 133, 69], [114, 81, 73], night));
   for (const sign of [-1, 1]) {
     for (let i = 0; i < 42; i++) {
       const seed = i + sign * 110;
-      const x =
-        (sign === 1 ? 0 : width) + sign * (hash(seed) * width * 0.18 - 4) - (boat - 68) * 0.04;
+      const x = (sign === 1 ? 0 : width) + sign * (hash(seed) * width * 0.18 - 4);
       const h = Math.floor(
         (9 + hash(seed + 91) * 44) * Math.max(0.1, 1 - Math.min(x, width - x) / (width * 0.2)),
       );
@@ -1446,7 +1698,7 @@ export function presentLake(
       line(view, c, x + 1, height, tip, height - h * 0.72);
       if (i % 6 === 0) {
         px(view, "#412a28", tip - 1, height - h - 5, 3, 7);
-        px(view, d.isNight ? "#725149" : "#d48545", tip, height - h - 5, 1, 4);
+        px(view, cattailHighlight, tip, height - h - 5, 1, 4);
       }
     }
   }

@@ -1,14 +1,14 @@
 import {
   Maximize,
   Minimize,
-  Play,
-  Waves,
   Settings,
   Pause,
   Moon,
   BookOpen,
   Store,
   Fish,
+  Sun,
+  Clock,
 } from "lucide-react";
 import { createLakeShader } from "./lakeShader";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -16,12 +16,15 @@ import {
   drawScene,
   presentLake,
   dayInfo,
+  dayPeriodLabel,
+  CYCLE,
   W,
   H,
   HORIZON,
   type SceneState,
   type SubFish,
 } from "./scene";
+import { TitleScreen } from "./TitleScreen";
 import {
   SPECIES,
   RARITY_COLOR,
@@ -52,6 +55,22 @@ import { FishSprite } from "./FishSprite";
 import { LakeAudio } from "./audio";
 
 const KEY = "tidebound-save-v1";
+const WORLD_SETTINGS_KEY = "tidebound-world-v1";
+
+const DAY_SPEED_OPTIONS = [
+  { value: 1, label: "1x", note: "14m" },
+  { value: 2, label: "2x", note: "7m" },
+  { value: 4, label: "4x", note: "3.5m" },
+  { value: 8, label: "8x", note: "1.8m" },
+  { value: 16, label: "16x", note: "52s" },
+  { value: 30, label: "30x", note: "28s" },
+] as const;
+
+type DaySpeed = (typeof DAY_SPEED_OPTIONS)[number]["value"];
+
+function isValidDaySpeed(v: unknown): v is DaySpeed {
+  return DAY_SPEED_OPTIONS.some((opt) => opt.value === v);
+}
 
 const BOAT_MIN_X = 38;
 const BOAT_MAX_X = W - 64;
@@ -78,6 +97,7 @@ type Panel = null | "shop" | "journal" | "aquarium" | "settings" | "pause" | "co
 type ShopTab = "bag" | "gear" | "bait";
 
 interface G extends SceneState {
+  dayTime: number;
   waitLeft: number;
   biteLeft: number;
   fish: Species | null;
@@ -185,6 +205,7 @@ export function Game() {
   const [panel, setPanel] = useState<Panel>(null);
   const panelRef = useRef<Panel>(null);
   panelRef.current = panel;
+  const [confirmSource, setConfirmSource] = useState<"pause" | "newgame">("pause");
   const [shopTab, setShopTab] = useState<ShopTab>("bag");
 
   const startedRef = useRef(false);
@@ -194,6 +215,13 @@ export function Game() {
   const [reelUi, setReelUi] = useState({ pulling: false, speciesRarity: "Common", perfect: false });
   const [toast, setToast] = useState<string | null>(null);
   const [isNight, setIsNight] = useState(false);
+  const [dayClock, setDayClock] = useState<{
+    period: "Dawn" | "Day" | "Dusk" | "Night";
+    progress: number;
+  }>({ period: "Dawn", progress: 86 / CYCLE });
+  const [daySpeed, setDaySpeed] = useState<DaySpeed>(1);
+  const daySpeedRef = useRef<DaySpeed>(1);
+  daySpeedRef.current = daySpeed;
   const [weatherState, setWeatherState] = useState<WeatherKind>("clear");
   const [sonarInfo, setSonarInfo] = useState({ zoneName: "Sunlit Shallows", depth: 2.4 });
   const [idleActive, setIdleActive] = useState(false);
@@ -230,6 +258,7 @@ export function Game() {
 
   const g = useRef<G>({
     t: 86,
+    dayTime: 86,
     phase: "idle",
     power: 0,
     bobber: null,
@@ -323,8 +352,23 @@ export function Game() {
     } catch {
       /* ignore */
     }
+    try {
+      const worldRaw = localStorage.getItem(WORLD_SETTINGS_KEY);
+      if (worldRaw) {
+        const parsedWorld = JSON.parse(worldRaw) as { daySpeed?: unknown };
+        if (isValidDaySpeed(parsedWorld.daySpeed)) {
+          setDaySpeed(parsedWorld.daySpeed);
+        }
+      }
+    } catch {
+      /* ignore */
+    }
     setLoaded(true);
   }, []);
+
+  useEffect(() => {
+    if (loaded) localStorage.setItem(WORLD_SETTINGS_KEY, JSON.stringify({ daySpeed }));
+  }, [daySpeed, loaded]);
 
   useEffect(() => {
     if (loaded) localStorage.setItem(KEY, JSON.stringify(save));
@@ -381,7 +425,7 @@ export function Game() {
   const pickFish = useCallback((): Species => {
     const s = saveRef.current;
     const G = g.current;
-    const night = dayInfo(G.t).isNight;
+    const night = dayInfo(G.dayTime).isNight;
     const castX = G.bobber?.x ?? lookAheadX(G.boatX, G.facing);
     const castZone = getZoneAtX(castX).id;
     const activeBaitDef = s.activeBait
@@ -433,7 +477,7 @@ export function Game() {
     const pool = (Object.keys(MUTATIONS) as MutationId[]).filter((k) => k !== "none");
     const weights = pool.map((k) => {
       let w = MUTATIONS[k].odds;
-      if (k === "luminescent" && (G.weather === "biolume" || dayInfo(G.t).isNight)) w *= 2.2;
+      if (k === "luminescent" && (G.weather === "biolume" || dayInfo(G.dayTime).isNight)) w *= 2.2;
       if (k === "shadow" && (G.weather === "rain" || G.weather === "storm" || G.weather === "fog"))
         w *= 2.2;
       if (k === "celestial" && G.perfectCast) w *= 2.0;
@@ -681,7 +725,12 @@ export function Game() {
         tabHidden.current = false;
         setIdleState(false);
       }
-      if (!startedRef.current) return;
+      if (!startedRef.current) {
+        if (e.code === "Escape" && panelRef.current) {
+          setPanel(null);
+        }
+        return;
+      }
 
       if (panelRef.current && !["Escape", "KeyJ", "KeyS", "KeyT"].includes(e.code)) return;
       if (e.code === "Space" || e.code === "Enter") {
@@ -796,6 +845,7 @@ export function Game() {
 
       if (!paused) {
         G.t += dt;
+        G.dayTime = (G.dayTime + dt * daySpeedRef.current) % CYCLE;
         const p = phaseRef.current;
         const s = saveRef.current;
         G.boatLevel = s.boat;
@@ -881,7 +931,7 @@ export function Game() {
           } else {
             G.nextWeatherAt -= dt;
             if (G.nextWeatherAt <= 0) {
-              const nightNow = dayInfo(G.t).isNight;
+              const nightNow = dayInfo(G.dayTime).isNight;
               const roll = Math.random();
               const nextW: WeatherKind =
                 nightNow && roll < 0.35 ? "biolume" : roll < 0.72 ? "rain" : "storm";
@@ -900,61 +950,61 @@ export function Game() {
           if (G.perfectFlash > 0) G.perfectFlash = Math.max(0, G.perfectFlash - dt * 1.1);
           if (G.nibbleAnim > 0) G.nibbleAnim = Math.max(0, G.nibbleAnim - dt);
           if (G.jigAnim > 0) G.jigAnim = Math.max(0, G.jigAnim - dt);
+        }
 
-          // Ambient surface fish jumps & splashes
-          G.fishJump = Math.max(0, G.fishJump - dt);
-          G.surfaceSplash = Math.max(0, G.surfaceSplash - dt);
-          G.nextFishAt -= dt;
-          if (G.nextFishAt <= 0) {
-            G.fishJump = 1.35;
-            G.fishX = Math.random() < 0.38 ? 68 + Math.random() * 66 : 135 + Math.random() * 160;
-            G.fishY = HORIZON + 5 + Math.random() * 20;
-            G.nextFishAt = G.rain > 0.3 ? 14 + Math.random() * 18 : 30 + Math.random() * 38;
-            window.setTimeout(() => startedRef.current && audio.current.play("jump"), 1050);
-          }
-          G.nextSplashAt -= dt;
-          if (G.nextSplashAt <= 0) {
-            G.surfaceSplash = 0.75;
-            G.surfaceX = 45 + Math.random() * 255;
-            G.surfaceY = HORIZON + 4 + Math.random() * 58;
-            G.nextSplashAt = 14 + Math.random() * 22;
-          }
+        // Ambient lake wildlife & sky events (run on title screen too so the backdrop feels alive)
+        G.fishJump = Math.max(0, G.fishJump - dt);
+        G.surfaceSplash = Math.max(0, G.surfaceSplash - dt);
+        G.nextFishAt -= dt;
+        if (G.nextFishAt <= 0) {
+          G.fishJump = 1.35;
+          G.fishX = Math.random() < 0.38 ? 68 + Math.random() * 66 : 135 + Math.random() * 160;
+          G.fishY = HORIZON + 5 + Math.random() * 20;
+          G.nextFishAt = G.rain > 0.3 ? 14 + Math.random() * 18 : 26 + Math.random() * 34;
+          window.setTimeout(() => startedRef.current && audio.current.play("jump"), 1050);
+        }
+        G.nextSplashAt -= dt;
+        if (G.nextSplashAt <= 0) {
+          G.surfaceSplash = 0.75;
+          G.surfaceX = 45 + Math.random() * 255;
+          G.surfaceY = HORIZON + 4 + Math.random() * 58;
+          G.nextSplashAt = 12 + Math.random() * 20;
+        }
 
-          // Sky Birds & Night Meteors
-          const nowNight = dayInfo(G.t).isNight;
-          if (G.birdT >= 0) {
-            G.birdT += dt;
-            if (G.birdT >= G.birdDuration) G.birdT = -1;
-          } else {
-            G.nextBirdAt -= dt;
-            if (G.nextBirdAt <= 0) {
-              if (!nowNight && G.rain < 0.15) {
-                G.birdT = 0;
-                G.birdDuration = 10 + Math.random() * 6;
-                G.birdFlock = Math.random() < 0.5 ? 1 : 0;
-                G.birdDir = Math.random() < 0.5 ? -1 : 1;
-                G.birdY = 15 + Math.random() * 32;
-              }
-              G.nextBirdAt =
-                nowNight || G.rain >= 0.15 ? 10 + Math.random() * 12 : 24 + Math.random() * 38;
+        // Sky Birds & Night Meteors
+        const nowNight = dayInfo(G.dayTime).isNight;
+        if (G.birdT >= 0) {
+          G.birdT += dt;
+          if (G.birdT >= G.birdDuration) G.birdT = -1;
+        } else {
+          G.nextBirdAt -= dt;
+          if (G.nextBirdAt <= 0) {
+            if (!nowNight && G.rain < 0.15) {
+              G.birdT = 0;
+              G.birdDuration = 10 + Math.random() * 6;
+              G.birdFlock = Math.random() < 0.5 ? 1 : 0;
+              G.birdDir = Math.random() < 0.5 ? -1 : 1;
+              G.birdY = 15 + Math.random() * 32;
             }
+            G.nextBirdAt =
+              nowNight || G.rain >= 0.15 ? 10 + Math.random() * 12 : 18 + Math.random() * 30;
           }
-          if (G.meteorT >= 0) {
-            G.meteorT += dt;
-            const meteorY = G.meteorY + G.meteorT * 36;
-            // Let the shooting star fall all the way behind the mountain ridge until its tail clears the horizon
-            if (meteorY - 16 >= HORIZON || G.meteorT > 3.2) G.meteorT = -1;
-          } else if (nowNight) {
-            G.nextMeteorAt -= dt;
-            if (G.nextMeteorAt <= 0) {
-              G.meteorT = 0;
-              G.meteorX = 36 + Math.random() * 210;
-              G.meteorY = 6 + Math.random() * 18;
-              G.nextMeteorAt = 32 + Math.random() * 45;
-            }
-          } else {
-            G.nextMeteorAt = Math.min(G.nextMeteorAt, 20);
+        }
+        if (G.meteorT >= 0) {
+          G.meteorT += dt;
+          const meteorY = G.meteorY + G.meteorT * 36;
+          // Let the shooting star fall all the way behind the mountain ridge until its tail clears the horizon
+          if (meteorY - 16 >= HORIZON || G.meteorT > 3.2) G.meteorT = -1;
+        } else if (nowNight) {
+          G.nextMeteorAt -= dt;
+          if (G.nextMeteorAt <= 0) {
+            G.meteorT = 0;
+            G.meteorX = 36 + Math.random() * 210;
+            G.meteorY = 6 + Math.random() * 18;
+            G.nextMeteorAt = 32 + Math.random() * 45;
           }
+        } else {
+          G.nextMeteorAt = Math.min(G.nextMeteorAt, 20);
         }
 
         // Phase Logic
@@ -1121,8 +1171,13 @@ export function Game() {
       hudCheck += dt;
       if (hudCheck > 0.4) {
         hudCheck = 0;
-        const night = dayInfo(G.t).isNight;
+        const info = dayInfo(G.dayTime);
+        const night = info.isNight;
         setIsNight(night);
+        setDayClock({
+          period: dayPeriodLabel(G.dayTime),
+          progress: info.phase / 4,
+        });
         audio.current.setNight(night);
         audio.current.setRainLevel(G.rain);
         audio.current.setMuted(idleMode.current || tabHidden.current || document.hidden);
@@ -1137,7 +1192,7 @@ export function Game() {
     const tick = (now: number) => {
       const rawDt = Math.max(0, (now - last) / 1000);
       last = now;
-      if (document.hidden || tabHidden.current) {
+      if (document.hidden) {
         // When backgrounded, browsers throttle timers to ~1s; advance in 50ms sub-steps so game & idle fishing run at 1x speed
         let remaining = Math.min(2.5, rawDt);
         while (remaining > 0.001) {
@@ -1152,6 +1207,10 @@ export function Game() {
       }
     };
 
+    // Paint the initial lake frame immediately so the title screen is backed by live scenery on first paint.
+    drawScene(ctx, g.current, actor, shader);
+    presentLake(view, lake, g.current);
+
     const loop = (now: number) => {
       tick(now);
       raf = requestAnimationFrame(loop);
@@ -1159,7 +1218,7 @@ export function Game() {
 
     raf = requestAnimationFrame(loop);
     bgTimer = window.setInterval(() => {
-      if (document.hidden || tabHidden.current) {
+      if (document.hidden) {
         tick(performance.now());
       }
     }, 250);
@@ -1249,13 +1308,27 @@ export function Game() {
     });
   };
 
-  const resetSave = () => {
+  const startSession = useCallback(() => {
+    audio.current.start();
+    lastActivity.current = Date.now();
+    setIdleState(false);
+    setPanel(null);
+    setStarted(true);
+  }, [setIdleState]);
+
+  const resetSave = (autoStart = false) => {
     localStorage.removeItem(KEY);
     setSave({ ...NEW_SAVE });
     reset();
     setPanel(null);
-    setStarted(false);
     setIdleState(false);
+    if (autoStart) {
+      audio.current.start();
+      lastActivity.current = Date.now();
+      setStarted(true);
+    } else {
+      setStarted(false);
+    }
   };
 
   const quest = QUESTS[save.quest];
@@ -1292,7 +1365,7 @@ export function Game() {
 
   return (
     <div className="tb-root">
-      {!started && (
+      {!started && !panel && (
         <a
           href="https://www.youtube.com/@tricq69"
           target="_blank"
@@ -1569,26 +1642,26 @@ export function Game() {
         )}
 
         {!started && (
-          <div className="tb-overlay tb-title-screen">
-            <div className="tb-start">
-              <Waves className="tb-mark" strokeWidth={2.5} />
-              <h1>TIDEBOUND</h1>
-              <p className="tb-sub">Little Fishing Days</p>
-            </div>
-            <button
-              className="tb-btn tb-btn-primary tb-btn-lg tb-sail"
-              onClick={() => {
-                audio.current.start();
-                lastActivity.current = Date.now();
-                setIdleState(false);
-                setStarted(true);
-              }}
-              disabled={!loaded}
-            >
-              <Play size={20} fill="currentColor" />{" "}
-              {save.totalCaught > 0 ? "Continue" : "Set Sail"}
-            </button>
-          </div>
+          <TitleScreen
+            loaded={loaded}
+            hasSave={save.totalCaught > 0}
+            level={save.level}
+            coins={save.coins}
+            discoveredCount={Object.keys(save.journal).length}
+            totalSpecies={SPECIES.length}
+            dayPeriod={dayClock.period}
+            isNight={isNight}
+            daySpeed={daySpeed}
+            modalOpen={panel !== null}
+            onPlay={startSession}
+            onNewGame={() => {
+              setConfirmSource("newgame");
+              setPanel("confirm");
+            }}
+            onOpenJournal={() => setPanel("journal")}
+            onOpenSettings={() => setPanel("settings")}
+            onSignTap={() => audio.current.play("droplet")}
+          />
         )}
 
         {panel && (
@@ -1597,11 +1670,64 @@ export function Game() {
               {panel === "settings" && (
                 <>
                   <div className="tb-panel-head">
-                    <h2>Sound Settings</h2>
+                    <h2>Settings</h2>
                     <button className="tb-btn tb-btn-sm" onClick={() => setPanel(null)}>
                       ✕
                     </button>
                   </div>
+
+                  <div className="tb-settings-section">
+                    <div className="tb-settings-title-row">
+                      <span className="tb-settings-label">
+                        <Clock size={15} />
+                        Day &amp; Night Cycle Speed
+                      </span>
+                      <span className="tb-time-pill">
+                        {isNight ? <Moon size={13} /> : <Sun size={13} />}
+                        {dayClock.period} · {daySpeed}x
+                      </span>
+                    </div>
+
+                    <div className="tb-cycle-track" aria-label="Time of day progress">
+                      <div className="tb-cycle-bar">
+                        <span
+                          className="tb-cycle-dot"
+                          style={{ left: `${Math.round(dayClock.progress * 100)}%` }}
+                        />
+                      </div>
+                      <div className="tb-cycle-labels">
+                        <span>Dawn</span>
+                        <span>Day</span>
+                        <span>Dusk</span>
+                        <span>Night</span>
+                      </div>
+                    </div>
+
+                    <div className="tb-speed-grid" role="radiogroup" aria-label="Day cycle speed">
+                      {DAY_SPEED_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={daySpeed === opt.value}
+                          className={`tb-btn tb-btn-sm tb-speed-btn ${
+                            daySpeed === opt.value ? "tb-btn-primary" : ""
+                          }`}
+                          onClick={() => setDaySpeed(opt.value)}
+                        >
+                          <b>{opt.label}</b>
+                          <small>{opt.note}</small>
+                        </button>
+                      ))}
+                    </div>
+                    <p className="tb-muted tb-settings-hint">
+                      Speeds up sunrise, sunset, and nightfall without altering water or fishing
+                      physics.
+                    </p>
+                  </div>
+
+                  <div className="tb-settings-divider" />
+
                   <div className="tb-sound-settings">
                     <label>
                       <span>
@@ -1694,7 +1820,13 @@ export function Game() {
                     >
                       Title screen
                     </button>
-                    <button className="tb-btn tb-btn-danger" onClick={() => setPanel("confirm")}>
+                    <button
+                      className="tb-btn tb-btn-danger"
+                      onClick={() => {
+                        setConfirmSource("pause");
+                        setPanel("confirm");
+                      }}
+                    >
                       Reset save…
                     </button>
                   </div>
@@ -1707,17 +1839,25 @@ export function Game() {
 
               {panel === "confirm" && (
                 <>
-                  <h2>Reset all progress?</h2>
+                  <h2>
+                    {confirmSource === "newgame" ? "Start a new journey?" : "Reset all progress?"}
+                  </h2>
                   <p className="tb-muted">
                     Coins, fish, upgrades, aquarium, quests and journal will be erased. This cannot
                     be undone.
                   </p>
                   <div className="tb-row">
-                    <button className="tb-btn" onClick={() => setPanel("pause")}>
+                    <button
+                      className="tb-btn"
+                      onClick={() => setPanel(confirmSource === "pause" ? "pause" : null)}
+                    >
                       Cancel
                     </button>
-                    <button className="tb-btn tb-btn-danger" onClick={resetSave}>
-                      Yes, reset
+                    <button
+                      className="tb-btn tb-btn-danger"
+                      onClick={() => resetSave(confirmSource === "newgame")}
+                    >
+                      {confirmSource === "newgame" ? "Start New Game" : "Yes, reset"}
                     </button>
                   </div>
                 </>
