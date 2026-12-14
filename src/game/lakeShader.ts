@@ -85,28 +85,30 @@ void main(){
       }
       scatter/=40.;
 
-      // Pure smooth Mie forward-scattering aura (strictly zeroed when blocked behind terrain)
-      float aura=(.20*exp(-dist*.036)+.08*exp(-dist*.011))*sunOpen;
+      // Pure smooth Mie forward-scattering aura (gentler in daylight so sky/peaks never glare)
+      float auraScale=mix(.64,1.,night);
+      float aura=(.18*exp(-dist*.038)+.07*exp(-dist*.012))*sunOpen*auraScale;
 
       // Extra luminous depth where sunlit mist washes across distant mountains, pine ridges & valleys
       float pixelMask=texture2D(mask,p/size).r;
-      float valleyBoost=mix(1.48,.76,pixelMask)*exp(-pow((p.y-82.)/50.,2.));
+      float valleyBoost=mix(1.42,.74,pixelMask)*exp(-pow((p.y-82.)/50.,2.));
 
       // Smooth continuation from sky & mountains across the distant misty lake (no hard cut at y=104)
-      float spatialEnv=depth<0.?1.:smoothstep(74.,-6.,depth)*.70;
+      float spatialEnv=depth<0.?1.:smoothstep(74.,-6.,depth)*.66;
 
-      // Higher-opacity pure occluded volumetric god rays (shaped solely by mountains, pines & clouds)
-      float volShaft=pow(clamp(scatter*1.38,0.,1.35),1.22)*(.46+.54*valleyBoost);
-      float totalLight=rayStrength*sunOpen*spatialEnv*(aura+volShaft*.78);
+      // Softly toned daytime sunrays (less glare), while keeping moonlight shafts unchanged at night
+      float volShaft=pow(clamp(scatter*1.32,0.,1.3),1.24)*(.46+.54*valleyBoost);
+      float shaftWeight=mix(.48,.78,night);
+      float totalLight=rayStrength*sunOpen*spatialEnv*(aura+volShaft*shaftWeight);
 
-      // Balanced highlight rolloff: dramatic golden volumetric shafts across valleys without clipping snow
-      vec3 rayCol=mix(tint,vec3(1.,.80,.48),.30*(1.-night));
-      color+=rayCol*totalLight*(1.-color*.56);
+      // Stronger daytime highlight protection so sunlit snowcaps stay crisp instead of blowing out
+      vec3 rayCol=mix(tint,vec3(1.,.80,.48),.28*(1.-night));
+      color+=rayCol*totalLight*(1.-color*mix(.72,.56,night));
 
       // Subtle warm horizon scatter glow during daylight / golden hour
       if(depth<8.){
-        float horizGlow=exp(-abs(depth+14.)*.095)*(.07+.07*low)*(1.-night)*(1.-rain*.7)*sunOpen;
-        color+=vec3(1.,.60,.30)*horizGlow*(1.-color*.62);
+        float horizGlow=exp(-abs(depth+14.)*.095)*(.05+.05*low)*(1.-night)*(1.-rain*.7)*sunOpen;
+        color+=vec3(1.,.60,.30)*horizGlow*(1.-color*.72);
       }
     }
   }

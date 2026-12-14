@@ -847,12 +847,12 @@ export function drawScene(
   if (bloomK > 0.01) {
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
-    const bloom = ctx.createRadialGradient(mx, my, 2, mx, my, 24);
-    bloom.addColorStop(0, rgba([255, 252, 238], 0.34 * bloomK));
-    bloom.addColorStop(0.35, rgba(sunCol, 0.14 * bloomK));
+    const bloom = ctx.createRadialGradient(mx, my, 2, mx, my, 20);
+    bloom.addColorStop(0, rgba([255, 252, 238], 0.22 * bloomK));
+    bloom.addColorStop(0.35, rgba(sunCol, 0.09 * bloomK));
     bloom.addColorStop(1, rgba(sunCol, 0));
     ctx.fillStyle = bloom;
-    ctx.fillRect(mx - 24, my - 24, 48, 48);
+    ctx.fillRect(mx - 20, my - 20, 40, 40);
     ctx.restore();
   }
 
@@ -1862,13 +1862,13 @@ export function drawScene(
     ctx.globalCompositeOperation = "lighter";
 
     // Subtle warm sunlit veiling glare around the sun (soft circular optical halation, zero lines)
-    const veil = ctx.createRadialGradient(sx, sy, 2, sx, sy, 46);
-    veil.addColorStop(0, rgba([255, 248, 224], 0.24 * k));
-    veil.addColorStop(0.28, rgba(sunCol, 0.12 * k));
-    veil.addColorStop(0.65, rgba([255, 198, 128], 0.045 * k));
+    const veil = ctx.createRadialGradient(sx, sy, 2, sx, sy, 40);
+    veil.addColorStop(0, rgba([255, 248, 224], 0.15 * k));
+    veil.addColorStop(0.3, rgba(sunCol, 0.075 * k));
+    veil.addColorStop(0.68, rgba([255, 198, 128], 0.028 * k));
     veil.addColorStop(1, "rgba(255,198,128,0)");
     ctx.fillStyle = veil;
-    ctx.fillRect(sx - 46, sy - 46, 92, 92);
+    ctx.fillRect(sx - 40, sy - 40, 80, 80);
 
     // Helper for translucent glowing camera aperture bokeh discs
     const drawBokeh = (u: number, r: number, col: RGB, alpha: number) => {
@@ -2014,7 +2014,7 @@ export function presentLake(
       bf.side < 0
         ? Math.round(width * (0.04 + bf.xFrac * 0.12))
         : Math.round(width * (0.84 + bf.xFrac * 0.1));
-    const perchY = height - 16;
+    const perchY = height > H * 1.25 ? height - Math.round(height * 0.14) : height - 16;
 
     // Small mossy grass tussock / leaf clump tucked cleanly among the foreground reeds
     px(view, css(mix([24, 62, 42], [9, 26, 22], night)), baseX - 2, perchY + 2, 11, 5);

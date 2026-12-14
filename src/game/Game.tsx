@@ -9,6 +9,8 @@ import {
   Fish,
   Sun,
   Clock,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { createLakeShader } from "./lakeShader";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -235,6 +237,9 @@ export function Game() {
   const [sonarInfo, setSonarInfo] = useState({ zoneName: "Sunlit Shallows", depth: 2.4 });
   const [idleActive, setIdleActive] = useState(false);
   const [idleNotice, setIdleNotice] = useState(false);
+  const [uiHidden, setUiHidden] = useState(false);
+  const uiHiddenRef = useRef(false);
+  uiHiddenRef.current = uiHidden;
   const [soundSettings, setSoundSettings] = useState<{
     ambience: number;
     effects: number;
@@ -716,7 +721,8 @@ export function Game() {
   useEffect(() => {
     const pointerActivity = (e: PointerEvent) => {
       if (!startedRef.current || (e.button !== 0 && e.button !== 2)) return;
-      if ((e.target as HTMLElement | null)?.closest?.("[data-idle-toggle]")) return;
+      if ((e.target as HTMLElement | null)?.closest?.("[data-idle-toggle], [data-keep-idle]"))
+        return;
       lastActivity.current = Date.now();
       tabHidden.current = false;
       setIdleState(false);
@@ -760,13 +766,22 @@ export function Game() {
       } else if ((e.code === "KeyD" || e.code === "ArrowRight") && !panelRef.current) {
         if (phaseRef.current === "idle" || phaseRef.current === "charging") g.current.facing = 1;
         if (phaseRef.current === "idle") g.current.moveDir = 1;
+      } else if (e.code === "KeyH" && !panelRef.current) {
+        if (!e.repeat) setUiHidden((h) => !h);
       } else if (e.code === "Escape") {
-        setPanel((p) => (p ? null : "pause"));
+        if (!panelRef.current && uiHiddenRef.current) {
+          setUiHidden(false);
+        } else {
+          setPanel((p) => (p ? null : "pause"));
+        }
       } else if (e.code === "KeyS") {
+        setUiHidden(false);
         setPanel((p) => (p === "shop" ? null : "shop"));
       } else if (e.code === "KeyJ") {
+        setUiHidden(false);
         setPanel((p) => (p === "journal" ? null : "journal"));
       } else if (e.code === "KeyT") {
+        setUiHidden(false);
         setPanel((p) => (p === "aquarium" ? null : "aquarium"));
       }
     };
@@ -1409,6 +1424,7 @@ export function Game() {
     audio.current.start();
     lastActivity.current = Date.now();
     setIdleState(false);
+    setUiHidden(false);
     setPanel(null);
     setStarted(true);
   }, [setIdleState]);
@@ -1473,7 +1489,7 @@ export function Game() {
         </a>
       )}
       <div className="tb-stage">
-        {!panel && phase !== "caught" && (
+        {!panel && !(started && uiHidden) && phase !== "caught" && (
           <button
             className="tb-full"
             aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"}
@@ -1486,7 +1502,20 @@ export function Game() {
               }
             }}
           >
-            {fullscreen ? <Minimize size={20} /> : <Maximize size={20} />}
+            {fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
+          </button>
+        )}
+        {started && uiHidden && !panel && (
+          <button
+            type="button"
+            data-keep-idle
+            className="tb-show-ui-btn"
+            onClick={() => setUiHidden(false)}
+            aria-label="Show UI"
+            title="Show UI (H)"
+          >
+            <Eye size={16} />
+            <span>Show UI</span>
           </button>
         )}
         <canvas
@@ -1512,49 +1541,52 @@ export function Game() {
           aria-label="Fishing lake"
         />
 
-        {started && (
+        {started && !uiHidden && (
           <div className="tb-hud">
-            <div className="tb-chip">
-              <span className="tb-coin" />
-              {save.coins}¢
-            </div>
-            <div className="tb-chip tb-level">
-              <span>Lv {save.level}</span>
-              <div className="tb-xpbar">
-                <div style={{ width: `${(save.xp / xpFor(save.level)) * 100}%` }} />
+            <div className="tb-hud-left">
+              <div className="tb-chip tb-coin-chip">
+                <span className="tb-coin" />
+                <b>{save.coins}¢</b>
               </div>
-            </div>
-            <div className="tb-chip" title={WEATHER_INFO[weatherState].bonus}>
-              {isNight ? "☾" : WEATHER_INFO[weatherState].icon} {WEATHER_INFO[weatherState].label}
-            </div>
-            <div className="tb-chip tb-sonar-chip" title="Sonar Depth & Biome">
-              <span>📡 {sonarInfo.zoneName}</span>
-              <b>{sonarInfo.depth}m</b>
-            </div>
-            {save.streak >= 2 && (
-              <div
-                className="tb-chip tb-streak-chip"
-                title={`+${Math.min(100, save.streak * 8)}% Value & XP`}
-              >
-                🔥 x{save.streak}
+              <div className="tb-chip tb-level">
+                <span>Lv {save.level}</span>
+                <div className="tb-xpbar">
+                  <div style={{ width: `${(save.xp / xpFor(save.level)) * 100}%` }} />
+                </div>
               </div>
-            )}
-            {idleActive && (
-              <div
-                className={`tb-chip tb-idle-status ${idleNotice ? "tb-idle-notice" : "tb-idle-dim"}`}
-                aria-label="Idle Mode"
-                title="Idle Auto-Fishing Active (Audio Muted)"
-              >
-                <span className="tb-idle-clock" aria-hidden="true">
-                  <i />
-                </span>
-                <span>{idleNotice ? "Idle Auto-Fishing · Muted" : "Idle · 🔇"}</span>
+              <div className="tb-chip tb-weather-chip" title={WEATHER_INFO[weatherState].bonus}>
+                <span>{isNight ? "☾" : WEATHER_INFO[weatherState].icon}</span>
+                <span className="tb-weather-label">{WEATHER_INFO[weatherState].label}</span>
               </div>
-            )}
+              <div className="tb-chip tb-sonar-chip" title="Sonar Depth & Biome">
+                <span className="tb-sonar-zone">📡 {sonarInfo.zoneName}</span>
+                <b>{sonarInfo.depth}m</b>
+              </div>
+              {save.streak >= 2 && (
+                <div
+                  className="tb-chip tb-streak-chip"
+                  title={`+${Math.min(100, save.streak * 8)}% Value & XP`}
+                >
+                  🔥 x{save.streak}
+                </div>
+              )}
+              {idleActive && (
+                <div
+                  className={`tb-chip tb-idle-status ${idleNotice ? "tb-idle-notice" : "tb-idle-dim"}`}
+                  aria-label="Idle Mode"
+                  title="Idle Auto-Fishing Active (Audio Muted)"
+                >
+                  <span className="tb-idle-clock" aria-hidden="true">
+                    <i />
+                  </span>
+                  <span>{idleNotice ? "Idle Auto-Fishing · Muted" : "Idle · 🔇"}</span>
+                </div>
+              )}
+            </div>
             <div className="tb-hud-right">
               <button
                 data-idle-toggle
-                className={`tb-btn tb-btn-sm ${idleActive ? "tb-btn-primary" : ""}`}
+                className={`tb-btn tb-btn-sm ${idleActive ? "tb-btn-idle-on" : ""}`}
                 onClick={() => {
                   const next = !idleMode.current;
                   lastActivity.current = Date.now();
@@ -1569,39 +1601,54 @@ export function Game() {
                 title="Toggle Idle Auto-Fishing (mutes audio automatically)"
               >
                 <Moon size={15} />
-                {idleActive ? "Idle ON" : "Idle"}
+                <span>{idleActive ? "Idle ON" : "Idle"}</span>
               </button>
               <button className="tb-btn tb-btn-sm" onClick={() => setPanel("shop")}>
-                <Store size={16} />
-                Dock <kbd>S</kbd>
+                <Store size={15} />
+                <span>Dock</span>
+                <kbd>S</kbd>
               </button>
               <button className="tb-btn tb-btn-sm" onClick={() => setPanel("journal")}>
-                <BookOpen size={16} />
-                Journal <kbd>J</kbd>
+                <BookOpen size={15} />
+                <span>Journal</span>
+                <kbd>J</kbd>
               </button>
               <button className="tb-btn tb-btn-sm" onClick={() => setPanel("aquarium")}>
-                <Fish size={16} />
-                Tank ({save.aquarium.length}) <kbd>T</kbd>
+                <Fish size={15} />
+                <span>Tank ({save.aquarium.length})</span>
+                <kbd>T</kbd>
               </button>
               <button
-                className="tb-btn tb-btn-sm"
+                type="button"
+                data-keep-idle
+                className="tb-btn tb-btn-sm tb-icon-pill"
+                onClick={() => setUiHidden(true)}
+                aria-label="Hide UI"
+                title="Hide UI for scenic view (H)"
+              >
+                <EyeOff size={16} />
+              </button>
+              <button
+                className="tb-btn tb-btn-sm tb-icon-pill"
                 onClick={() => setPanel("settings")}
                 aria-label="Settings"
+                title="Settings"
               >
-                <Settings size={17} />
+                <Settings size={16} />
               </button>
               <button
-                className="tb-btn tb-btn-sm"
+                className="tb-btn tb-btn-sm tb-icon-pill"
                 onClick={() => setPanel("pause")}
                 aria-label="Pause"
+                title="Pause (Esc)"
               >
-                <Pause size={17} />
+                <Pause size={16} />
               </button>
             </div>
             {quest && (
               <div className="tb-quest">
-                <b>Quest</b> {quest.text}{" "}
-                <span>
+                <b>Quest</b> <span className="tb-quest-text">{quest.text}</span>{" "}
+                <span className="tb-quest-prog">
                   {save.questProg}/{quest.goal}
                 </span>
               </div>
@@ -1662,6 +1709,7 @@ export function Game() {
         )}
 
         {started &&
+          !uiHidden &&
           showHints &&
           !panel &&
           phase !== "caught" &&
@@ -1672,9 +1720,9 @@ export function Game() {
             </div>
           )}
 
-        {toast && <div className="tb-toast">{toast}</div>}
+        {toast && !uiHidden && <div className="tb-toast">{toast}</div>}
 
-        {phase === "caught" && lastCatch && lastSpecies && (
+        {phase === "caught" && lastCatch && lastSpecies && !(uiHidden && idleActive) && (
           <div className="tb-overlay" onClick={reset}>
             <div className="tb-panel tb-catch" onClick={(e) => e.stopPropagation()}>
               <div className="tb-catch-badges">
@@ -2258,13 +2306,14 @@ export function Game() {
         )}
       </div>
 
-      {started && !panel && phase !== "caught" && (
+      {started && !uiHidden && !panel && phase !== "caught" && (
         <div className="tb-controls-bar">
           {phase === "idle" && (
             <div className="tb-nav-btns">
               <button
                 className="tb-btn tb-nav-btn"
-                onPointerDown={() => {
+                onPointerDown={(e) => {
+                  e.preventDefault();
                   g.current.facing = -1;
                   g.current.moveDir = -1;
                 }}
@@ -2277,13 +2326,16 @@ export function Game() {
                 onPointerLeave={() => {
                   g.current.moveDir = 0;
                 }}
+                onContextMenu={(e) => e.preventDefault()}
                 title="Row Left (A)"
+                aria-label="Row Left"
               >
-                ◄ Row
+                ◄ <span className="tb-row-label">Row</span>
               </button>
               <button
                 className="tb-btn tb-nav-btn"
-                onPointerDown={() => {
+                onPointerDown={(e) => {
+                  e.preventDefault();
                   g.current.facing = 1;
                   g.current.moveDir = 1;
                 }}
@@ -2296,20 +2348,22 @@ export function Game() {
                 onPointerLeave={() => {
                   g.current.moveDir = 0;
                 }}
+                onContextMenu={(e) => e.preventDefault()}
                 title="Row Deeper (D)"
+                aria-label="Row Right"
               >
-                Row ►
+                <span className="tb-row-label">Row</span> ►
               </button>
             </div>
           )}
 
           {phase === "waiting" && (
             <button
-              className="tb-btn tb-nav-btn"
+              className="tb-btn tb-nav-btn tb-jig-btn"
               onClick={jigLure}
               title="Twitch bait to attract nearby fish (W)"
             >
-              〰 JIG BAIT
+              〰 <span className="tb-jig-label">JIG BAIT</span>
             </button>
           )}
 
